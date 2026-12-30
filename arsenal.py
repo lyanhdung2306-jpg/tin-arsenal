@@ -22,6 +22,25 @@ def get(url):
 def clean(s):
     return html.unescape(re.sub(r"<[^>]+>", " ", s or "")).strip()
 
+def image_of(item):
+    """Lấy ảnh lớn nhất mà nguồn tin đính kèm trong RSS."""
+    best, width = "", -1
+    for el in item:
+        tag = el.tag.rsplit("}", 1)[-1]
+        url = el.get("url", "")
+        kind = el.get("type", "") + el.get("medium", "")
+        if tag not in ("content", "thumbnail", "enclosure") or not url.startswith("http"):
+            continue
+        if "video" in kind or "audio" in kind:
+            continue
+        w = int(el.get("width") or 0) if (el.get("width") or "0").isdigit() else 0
+        if w > width:
+            best, width = url, w
+    if not best:
+        m = re.search(r'<img[^>]+src="(https?://[^"]+)"', item.findtext("description") or "")
+        best = html.unescape(m.group(1)) if m else ""
+    return best
+
 def parse_feed(data, source):
     out = []
     for it in ET.fromstring(data).iter("item"):
@@ -37,7 +56,8 @@ def parse_feed(data, source):
         summary = clean(it.findtext("description"))
         if len(summary) > 160:
             summary = summary[:160].rsplit(" ", 1)[0] + "…"
-        out.append(dict(title=title, link=link, when=when, summary=summary, source=source))
+        out.append(dict(title=title, link=link, when=when, summary=summary, source=source,
+                        image=image_of(it)))
     return out
 
 def words(title):
@@ -93,11 +113,16 @@ def news_html(groups):
     if not groups:
         return "<p>Chưa có tin.</p>"
     e = html.escape
-    return "".join(
-        f'<article><a href="{e(g["item"]["link"])}">{e(g["item"]["title"])}</a>'
-        f'<p>{e(g["item"]["summary"])}</p><small>{e(", ".join(sorted(g["sources"])))} · '
-        f'{g["item"]["when"].astimezone(VN):%d/%m %H:%M}</small></article>'
-        for g in groups[:15])
+    cards = []
+    for g in groups[:15]:
+        it = g["item"]
+        image = (f'<a href="{e(it["link"])}"><img src="{e(it["image"])}" alt="" loading="lazy" '
+                 'referrerpolicy="no-referrer" onerror="this.remove()"></a>') if it["image"] else ""
+        cards.append(
+            f'<article>{image}<h3><a href="{e(it["link"])}">{e(it["title"])}</a></h3>'
+            f'<p>{e(it["summary"])}</p><small>{e(", ".join(sorted(g["sources"])))} · '
+            f'{it["when"].astimezone(VN):%d/%m %H:%M}</small></article>')
+    return "".join(cards)
 
 def render(items, fixtures, errors, now):
     recent = [i for i in items if now - i["when"] < timedelta(days=7)]
@@ -110,7 +135,8 @@ def render(items, fixtures, errors, now):
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Tin Arsenal</title>
 <style>body{{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:auto;padding:16px}}
 h1,h2{{color:#db0007}}article{{border-bottom:1px solid #8884;padding:10px 0}}a{{color:inherit;font-weight:600}}
-p{{margin:4px 0}}small{{opacity:.7}}:root{{color-scheme:light dark}}</style>
+p{{margin:4px 0}}h3{{font-size:18px;line-height:1.35;margin:8px 0 4px}}
+article>a>img{{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px}}small{{opacity:.7}}:root{{color-scheme:light dark}}</style>
 <h1>Tin Arsenal</h1><small>Cập nhật {now.astimezone(VN):%d/%m/%Y %H:%M} (giờ Việt Nam)</small>{warn}
 <h2>Lịch thi đấu</h2>{matches}
 <h2>Chuyển nhượng</h2>{news_html(group([i for i in recent if is_tr(i)]))}
