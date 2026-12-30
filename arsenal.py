@@ -57,14 +57,36 @@ def group(items):
     groups.sort(key=lambda g: (len(g["sources"]), g["item"]["when"]), reverse=True)
     return groups
 
+def teams_of(event):
+    """Trả về [(tên, logo)] theo thứ tự đội nhà, đội khách."""
+    try:
+        comps = sorted(event["competitions"][0]["competitors"], key=lambda c: c["homeAway"] != "home")
+        out = []
+        for c in comps:
+            t = c["team"]
+            logos = t.get("logos") or []
+            logo = logos[0]["href"] if logos else f"https://a.espncdn.com/i/teamlogos/soccer/500/{t['id']}.png"
+            out.append((t["displayName"], logo))
+        if len(out) == 2:
+            return out
+    except (KeyError, IndexError, TypeError):
+        pass
+    # Thiếu dữ liệu: chỉ hiện tên. ESPN ghi "Đội khách at Đội nhà".
+    return [(n, "") for n in reversed(event["name"].split(" at ", 1))]
+
+def match_html(teams):
+    return " – ".join(
+        (f'<img src="{html.escape(logo)}" alt="" width="24" height="24" '
+         'style="vertical-align:middle;object-fit:contain;margin-right:4px">' if logo else "")
+        + html.escape(name)
+        for name, logo in teams)
+
 def parse_fixtures(data, comp, now):
     out = []
     for e in json.loads(data).get("events", []):
         when = datetime.fromisoformat(e["date"].replace("Z", "+00:00"))
         if when > now:
-            # ESPN ghi "Đội khách at Đội nhà"; đổi thành "Đội nhà – Đội khách"
-            name = " – ".join(reversed(e["name"].split(" at ", 1)))
-            out.append((when, name, comp))
+            out.append((when, teams_of(e), comp))
     return out
 
 def news_html(groups):
@@ -81,7 +103,7 @@ def render(items, fixtures, errors, now):
     recent = [i for i in items if now - i["when"] < timedelta(days=7)]
     is_tr = lambda i: bool(TRANSFER.search(i["title"]))
     matches = "".join(
-        f"<article><b>{w.astimezone(VN):%d/%m · %H:%M}</b> {html.escape(n)}<br><small>{c}</small></article>"
+        f"<article><b>{w.astimezone(VN):%d/%m · %H:%M}</b> <br>{match_html(n)}<br><small>{c}</small></article>"
         for w, n, c in sorted(fixtures)[:8]) or "<p>Chưa lấy được lịch.</p>"
     warn = f"<p><small>Không tải được: {html.escape(', '.join(errors))}</small></p>" if errors else ""
     return f"""<!doctype html><html lang="vi"><meta charset="utf-8">
