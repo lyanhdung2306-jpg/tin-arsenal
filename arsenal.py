@@ -10,6 +10,8 @@ FEEDS = {
     "The Guardian": "https://www.theguardian.com/football/arsenal/rss",
 }
 TRANSFER = re.compile(r"\b(transfers?|sign(s|ed|ing)?|bids?|loan(ed)?|deals?|fee|contract|medical|linked|targets?)\b", re.I)
+CL_FEEDS = {"The Guardian": "https://www.theguardian.com/football/championsleague/rss"}
+PREVIEW = re.compile(r"\b(preview|predict\w*|analysis|verdict|ratings|line-?ups?|team news|talking points|tactic\w*|match report|how to watch)\b", re.I)
 STOP = set("arsenal the a an and or of to in on for with as at is are be from after over how why what his their this that will has have gunners news live".split())
 LEAGUES = {"eng.1": "Ngoại hạng Anh", "uefa.champions": "Champions League",
            "eng.fa": "FA Cup", "eng.league_cup": "League Cup"}
@@ -124,23 +126,40 @@ def news_html(groups):
             f'{it["when"].astimezone(VN):%d/%m %H:%M}</small></article>')
     return "".join(cards)
 
-def render(items, fixtures, errors, now):
+def render(items, fixtures, errors, now, cl_items=()):
     recent = [i for i in items if now - i["when"] < timedelta(days=7)]
     is_tr = lambda i: bool(TRANSFER.search(i["title"]))
     matches = "".join(
         f"<article><b>{w.astimezone(VN):%d/%m · %H:%M}</b> <br>{match_html(n)}<br><small>{c}</small></article>"
         for w, n, c in sorted(fixtures)[:8]) or "<p>Chưa lấy được lịch.</p>"
     warn = f"<p><small>Không tải được: {html.escape(', '.join(errors))}</small></p>" if errors else ""
+    is_pv = lambda i: bool(PREVIEW.search(i["title"]))
+    previews = [i for i in recent if is_pv(i)]
+    others = [i for i in recent if not is_pv(i)]
+    cl = [i for i in cl_items if now - i["when"] < timedelta(days=7)]
     return f"""<!doctype html><html lang="vi"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Tin Arsenal</title>
 <style>body{{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:auto;padding:16px}}
 h1,h2{{color:#db0007}}article{{border-bottom:1px solid #8884;padding:10px 0}}a{{color:inherit;font-weight:600}}
-p{{margin:4px 0}}h3{{font-size:18px;line-height:1.35;margin:8px 0 4px}}
+p{{margin:4px 0}}nav{{position:sticky;top:0;display:flex;gap:6px;padding:8px 0;background:Canvas}}
+nav button{{flex:1;padding:8px 4px;border:1px solid #db0007;border-radius:8px;background:none;color:inherit;font:600 13px system-ui}}
+nav button.on{{background:#db0007;color:#fff}}h3{{font-size:18px;line-height:1.35;margin:8px 0 4px}}
 article>a>img{{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px}}small{{opacity:.7}}:root{{color-scheme:light dark}}</style>
 <h1>Tin Arsenal</h1><small>Cập nhật {now.astimezone(VN):%d/%m/%Y %H:%M} (giờ Việt Nam)</small>{warn}
-<h2>Lịch thi đấu</h2>{matches}
-<h2>Chuyển nhượng</h2>{news_html(group([i for i in recent if is_tr(i)]))}
-<h2>Tin nổi bật</h2>{news_html(group([i for i in recent if not is_tr(i)]))}</html>"""
+<nav><button data-t="lich">Lịch &amp; Nhận định</button><button data-t="tin">Tin &amp; Chuyển nhượng</button><button data-t="c1">Champions League</button></nav>
+<section id="lich"><h2>Lịch thi đấu</h2>{matches}<h2>Nhận định</h2>{news_html(group(previews))}</section>
+<section id="tin"><h2>Chuyển nhượng</h2>{news_html(group([i for i in others if is_tr(i)]))}<h2>Tin tức</h2>{news_html(group([i for i in others if not is_tr(i)]))}</section>
+<section id="c1"><h2>Champions League</h2>{news_html(group(cl))}</section>
+<script>
+const tabs=document.querySelectorAll("nav button");
+function show(id){{
+  if(!document.getElementById(id))id="lich";
+  document.querySelectorAll("section").forEach(x=>x.hidden=x.id!==id);
+  tabs.forEach(x=>x.className=x.dataset.t===id?"on":"");
+}}
+tabs.forEach(x=>x.onclick=()=>{{history.replaceState(null,"","#"+x.dataset.t);show(x.dataset.t);scrollTo(0,0)}});
+show(location.hash.slice(1));
+</script></html>"""
 
 def main():
     now, items, fixtures, errors = datetime.now(timezone.utc), [], [], []
@@ -149,6 +168,12 @@ def main():
             items += parse_feed(get(url), name)
         except Exception as ex:
             errors.append(name); print(name, ex)
+    cl_items = []
+    for name, url in CL_FEEDS.items():
+        try:
+            cl_items += parse_feed(get(url), name)
+        except Exception as ex:
+            errors.append("Champions League"); print(name, ex)
     for code, comp in LEAGUES.items():
         url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{code}/teams/359/schedule?fixture=true"
         try:
@@ -158,7 +183,7 @@ def main():
     if not items and not fixtures:
         raise SystemExit("Không tải được nguồn nào, giữ nguyên trang cũ.")
     pathlib.Path("site").mkdir(exist_ok=True)
-    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now), encoding="utf-8")
+    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, cl_items), encoding="utf-8")
 
 if __name__ == "__main__":
     main()
