@@ -6,7 +6,6 @@ from email.utils import parsedate_to_datetime
 
 VN = timezone(timedelta(hours=7))
 FEEDS = {
-    "BBC Sport": "https://feeds.bbci.co.uk/sport/football/teams/arsenal/rss.xml",
     "Sky Sports": "https://www.skysports.com/rss/11670",
     "The Guardian": "https://www.theguardian.com/football/arsenal/rss",
 }
@@ -63,7 +62,9 @@ def parse_fixtures(data, comp, now):
     for e in json.loads(data).get("events", []):
         when = datetime.fromisoformat(e["date"].replace("Z", "+00:00"))
         if when > now:
-            out.append((when, e["name"], comp))
+            # ESPN ghi "Đội khách at Đội nhà"; đổi thành "Đội nhà – Đội khách"
+            name = " – ".join(reversed(e["name"].split(" at ", 1)))
+            out.append((when, name, comp))
     return out
 
 def news_html(groups):
