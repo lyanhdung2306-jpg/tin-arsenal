@@ -6,13 +6,18 @@ from email.utils import parsedate_to_datetime
 
 VN = timezone(timedelta(hours=7))
 FEEDS = {
-    "Sky Sports": "https://www.skysports.com/rss/11670",
-    "The Guardian": "https://www.theguardian.com/football/arsenal/rss",
+    "VnExpress": "https://vnexpress.net/rss/the-thao.rss",
+    "Tuổi Trẻ": "https://tuoitre.vn/rss/the-thao.rss",
+    "Thanh Niên": "https://thanhnien.vn/rss/the-thao.rss",
+    "VietnamNet": "https://vietnamnet.vn/rss/the-thao.rss",
+    "Dân Trí": "https://dantri.com.vn/rss/the-thao.rss",
 }
-TRANSFER = re.compile(r"\b(transfers?|sign(s|ed|ing)?|bids?|loan(ed)?|deals?|fee|contract|medical|linked|targets?)\b", re.I)
-CL_FEEDS = {"The Guardian": "https://www.theguardian.com/football/championsleague/rss"}
-PREVIEW = re.compile(r"\b(preview|predict\w*|analysis|verdict|ratings|line-?ups?|team news|talking points|tactic\w*|match report|how to watch)\b", re.I)
-STOP = set("arsenal the a an and or of to in on for with as at is are be from after over how why what his their this that will has have gunners news live".split())
+ARSENAL = re.compile(r"\b(arsenal|pháo thủ|arteta)\b", re.I)
+CHAMPIONS = re.compile(r"\b(champions league|cúp c1|c1 châu âu)\b", re.I)
+BETTING = re.compile(r"(soi kèo|tỷ lệ kèo|tỷ lệ cược|nhà cái|cá cược)", re.I)
+TRANSFER = re.compile(r"\b(chuyển nhượng|chiêu mộ|gia hạn|hợp đồng|cho mượn|gia nhập|đàm phán|hỏi mua|mua|bán(?! kết)|tân binh)\b", re.I)
+PREVIEW = re.compile(r"\b(nhận định|dự đoán|phân tích|đội hình|chấm điểm|trước trận|đại chiến|lịch thi đấu)\b", re.I)
+STOP = set("arsenal pháo thủ arteta của và là có không được cho với trong một những các khi đã sẽ đến từ về tại sau trước ngoại hạng anh champions league đội bóng trận đấu hlv".split())
 LEAGUES = {"eng.1": "Ngoại hạng Anh", "uefa.champions": "Champions League",
            "eng.fa": "FA Cup", "eng.league_cup": "League Cup"}
 
@@ -50,7 +55,7 @@ def parse_feed(data, source):
         if not title or not link.startswith("http"):
             continue
         try:
-            when = parsedate_to_datetime(it.findtext("pubDate"))
+            when = parsedate_to_datetime(it.findtext("pubDate").replace("GMT+7", "+0700"))
             if when.tzinfo is None:
                 when = when.replace(tzinfo=timezone.utc)
         except Exception:
@@ -63,7 +68,7 @@ def parse_feed(data, source):
     return out
 
 def words(title):
-    return {w for w in re.findall(r"[a-zà-ÿ]{3,}", title.lower()) if w not in STOP}
+    return {w for w in re.findall(r"[^\W\d_]{2,}", title.lower()) if w not in STOP}
 
 def group(items):
     """Gộp các bài cùng một chuyện; chuyện được nhiều nguồn đưa sẽ đứng trước."""
@@ -71,7 +76,7 @@ def group(items):
     for it in sorted(items, key=lambda x: x["when"], reverse=True):
         w = words(it["title"])
         for g in groups:
-            if len(w & g["words"]) >= 3:
+            if len(w & g["words"]) >= 5:
                 g["sources"].add(it["source"])
                 break
         else:
@@ -168,12 +173,11 @@ def main():
             items += parse_feed(get(url), name)
         except Exception as ex:
             errors.append(name); print(name, ex)
-    cl_items = []
-    for name, url in CL_FEEDS.items():
-        try:
-            cl_items += parse_feed(get(url), name)
-        except Exception as ex:
-            errors.append("Champions League"); print(name, ex)
+    # Báo trong nước chỉ có mục thể thao chung: bỏ bài cá cược rồi lọc theo từ khóa.
+    text = lambda i: i["title"] + " " + i["summary"]
+    items = [i for i in items if not BETTING.search(text(i))]
+    cl_items = [i for i in items if CHAMPIONS.search(text(i))]
+    items = [i for i in items if ARSENAL.search(text(i))]
     for code, comp in LEAGUES.items():
         url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{code}/teams/359/schedule?fixture=true"
         try:
