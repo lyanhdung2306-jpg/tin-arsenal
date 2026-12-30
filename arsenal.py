@@ -13,6 +13,12 @@ FEEDS = {
     "Dân Trí": "https://dantri.com.vn/rss/the-thao.rss",
     "24h": "https://cdn.24h.com.vn/upload/rss/bongda.rss",
 }
+# Báo nước ngoài: chỉ dùng cho bài nhận định trước trận (tiếng Anh).
+PV_FEEDS = {
+    "Sports Mole": "https://www.sportsmole.co.uk/rss.xml",
+    "The Guardian": "https://www.theguardian.com/football/arsenal/rss",
+}
+PV_EN = re.compile(r"\b(preview|predict\w*|team news|line-?ups?)\b", re.I)
 ARSENAL = re.compile(r"\b(arsenal|pháo thủ|arteta)\b", re.I)
 CHAMPIONS = re.compile(r"\b(champions league|cúp c1|c1 châu âu)\b", re.I)
 BETTING = re.compile(r"(soi kèo|tỷ lệ kèo|tỷ lệ cược|nhà cái|cá cược)", re.I)
@@ -156,7 +162,18 @@ def news_html(groups):
             f'{it["when"].astimezone(VN):%d/%m %H:%M}</small></article>')
     return "".join(cards)
 
-def render(items, fixtures, errors, now, cl_items=()):
+def foreign_previews(items, now):
+    seen, out = set(), []
+    for i in sorted(items, key=lambda x: x["when"], reverse=True):
+        t = i["title"]
+        if (i["link"] not in seen and now - i["when"] < timedelta(days=10)
+                and re.search(r"\barsenal\b", t, re.I) and PV_EN.search(t)
+                and not re.search(r"\b(women|wsl|u21|under-21)\b", t + i["link"], re.I)):
+            seen.add(i["link"])
+            out.append(i)
+    return out[:8]
+
+def render(items, fixtures, errors, now, cl_items=(), foreign=()):
     recent = [i for i in items if now - i["when"] < timedelta(days=7)]
     is_tr = lambda i: bool(TRANSFER.search(i["title"]))
     matches = "".join(
@@ -167,6 +184,8 @@ def render(items, fixtures, errors, now, cl_items=()):
     previews = [i for i in recent if is_pv(i)]
     others = [i for i in recent if not is_pv(i)]
     cl = [i for i in cl_items if now - i["when"] < timedelta(days=7)]
+    foreign_html = ("<h2>Báo nước ngoài (tiếng Anh)</h2>" +
+                    news_html([dict(item=i, sources={i["source"]}) for i in foreign])) if foreign else ""
     return f"""<!doctype html><html lang="vi"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Tin Arsenal</title>
 <style>body{{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:auto;padding:16px}}
@@ -177,7 +196,7 @@ nav button.on{{background:#db0007;color:#fff}}h3{{font-size:18px;line-height:1.3
 article>a>img{{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px}}small{{opacity:.7}}:root{{color-scheme:light dark}}</style>
 <h1>Tin Arsenal</h1><small>Cập nhật {now.astimezone(VN):%d/%m/%Y %H:%M} (giờ Việt Nam)</small>{warn}
 <nav><button data-t="lich">Lịch &amp; Nhận định</button><button data-t="tin">Tin &amp; Chuyển nhượng</button><button data-t="c1">Champions League</button></nav>
-<section id="lich"><h2>Lịch thi đấu</h2>{matches}<h2>Nhận định</h2>{news_html(group(previews))}</section>
+<section id="lich"><h2>Lịch thi đấu</h2>{matches}<h2>Nhận định</h2>{news_html(group(previews)) if previews or not foreign else ""}{foreign_html}</section>
 <section id="tin"><p><a href="https://baomoi.com/arsenal-t31093014.epi">Xem thêm tin Arsenal trên Báo Mới →</a></p><h2>Chuyển nhượng</h2>{news_html(group([i for i in others if is_tr(i)]))}<h2>Tin tức</h2>{news_html(group([i for i in others if not is_tr(i)]))}</section>
 <section id="c1"><h2>Champions League</h2>{news_html(group(cl))}</section>
 <script>
@@ -205,6 +224,14 @@ def main():
     items = [i for i in items if ARSENAL.search(text(i))]
     add_missing_images([i for i in {i["link"]: i for i in items + cl_items}.values()
                         if now - i["when"] < timedelta(days=7)])
+    pv = []
+    for name, url in PV_FEEDS.items():
+        try:
+            pv += parse_feed(get(url), name)
+        except Exception as ex:
+            errors.append(name); print(name, ex)
+    foreign = foreign_previews(pv, now)
+    add_missing_images(foreign)
     for code, comp in LEAGUES.items():
         url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{code}/teams/359/schedule?fixture=true"
         try:
@@ -214,7 +241,7 @@ def main():
     if not items and not fixtures:
         raise SystemExit("Không tải được nguồn nào, giữ nguyên trang cũ.")
     pathlib.Path("site").mkdir(exist_ok=True)
-    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, cl_items), encoding="utf-8")
+    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, cl_items, foreign), encoding="utf-8")
 
 if __name__ == "__main__":
     main()
