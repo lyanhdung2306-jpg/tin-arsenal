@@ -190,7 +190,7 @@ def render(items, fixtures, errors, now, cl_items=(), foreign=()):
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Tin Arsenal</title>
 <style>body{{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:auto;padding:16px}}
 h1,h2{{color:#db0007}}article{{border-bottom:1px solid #8884;padding:10px 0}}a{{color:inherit;font-weight:600}}
-p{{margin:4px 0}}nav{{position:sticky;top:0;z-index:10;display:flex;gap:6px;padding:8px 0;background:Canvas}}
+p{{margin:4px 0}}body{{min-height:100vh;touch-action:pan-y pinch-zoom}}nav{{position:sticky;top:0;z-index:10;display:flex;gap:6px;padding:8px 0;background:Canvas}}
 nav button{{flex:1;padding:8px 4px;border:1px solid #db0007;border-radius:8px;background:none;color:inherit;font:600 13px system-ui}}
 nav button.on{{background:#db0007;color:#fff}}h3{{font-size:18px;line-height:1.35;margin:8px 0 4px}}
 article>a>img{{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px}}small{{opacity:.7}}:root{{color-scheme:light dark}}</style>
@@ -208,6 +208,21 @@ function show(id){{
 }}
 tabs.forEach(x=>x.onclick=()=>{{history.replaceState(null,"","#"+x.dataset.t);show(x.dataset.t);scrollTo(0,0)}});
 show(location.hash.slice(1));
+// Vuốt ngang để chuyển tab. Bỏ qua mép màn hình vì Safari dùng để quay lại.
+let x0=null,y0=0;
+addEventListener("touchstart",e=>{{
+  const t=e.touches[0];
+  x0=e.touches.length===1&&t.clientX>24&&t.clientX<innerWidth-24?t.clientX:null;
+  y0=t.clientY;
+}},{{passive:true}});
+addEventListener("touchend",e=>{{
+  if(x0===null)return;
+  const t=e.changedTouches[0],dx=t.clientX-x0,dy=t.clientY-y0;
+  x0=null;
+  if(Math.abs(dx)<60||Math.abs(dx)<Math.abs(dy)*1.5)return;
+  const list=[...tabs],i=list.findIndex(b=>b.className==="on"),next=list[i+(dx<0?1:-1)];
+  if(next)next.click();
+}},{{passive:true}});
 </script></html>"""
 
 def main():
