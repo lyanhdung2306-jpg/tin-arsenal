@@ -45,9 +45,33 @@ def image_of(item):
         if w > width:
             best, width = url, w
     if not best:
-        m = re.search(r'<img[^>]+src="(https?://[^"]+)"', item.findtext("description") or "")
-        best = html.unescape(m.group(1)) if m else ""
+        # Một số báo dùng nháy đơn hoặc data-src / data-original.
+        desc = item.findtext("description") or ""
+        for attr in ("data-original", "data-src", "src"):
+            m = re.search(r"""<img[^>]*?\s%s\s*=\s*["']?((?:https?:)?//[^"'\s>]+)""" % attr, desc, re.I)
+            if m:
+                best = html.unescape(m.group(1))
+                break
+        if best.startswith("//"):
+            best = "https:" + best
     return best
+
+def og_image(page):
+    """Ảnh đại diện của bài viết (thẻ og:image)."""
+    for tag in re.findall(r"<meta\b[^>]*>", page, re.I):
+        if re.search(r"""(property|name)\s*=\s*["'](og:image|twitter:image)["']""", tag, re.I):
+            m = re.search(r"""content\s*=\s*["'](https?://[^"']+)["']""", tag, re.I)
+            if m:
+                return html.unescape(m.group(1))
+    return ""
+
+def add_missing_images(items):
+    for it in items:
+        if not it["image"]:
+            try:
+                it["image"] = og_image(get(it["link"]).decode("utf-8", "ignore"))
+            except Exception as ex:
+                print("ảnh", it["link"], ex)
 
 def parse_feed(data, source):
     out = []
@@ -147,7 +171,7 @@ def render(items, fixtures, errors, now, cl_items=()):
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Tin Arsenal</title>
 <style>body{{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:auto;padding:16px}}
 h1,h2{{color:#db0007}}article{{border-bottom:1px solid #8884;padding:10px 0}}a{{color:inherit;font-weight:600}}
-p{{margin:4px 0}}nav{{position:sticky;top:0;display:flex;gap:6px;padding:8px 0;background:Canvas}}
+p{{margin:4px 0}}nav{{position:sticky;top:0;z-index:10;display:flex;gap:6px;padding:8px 0;background:Canvas}}
 nav button{{flex:1;padding:8px 4px;border:1px solid #db0007;border-radius:8px;background:none;color:inherit;font:600 13px system-ui}}
 nav button.on{{background:#db0007;color:#fff}}h3{{font-size:18px;line-height:1.35;margin:8px 0 4px}}
 article>a>img{{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px}}small{{opacity:.7}}:root{{color-scheme:light dark}}</style>
@@ -179,6 +203,8 @@ def main():
     items = [i for i in items if not BETTING.search(text(i))]
     cl_items = [i for i in items if CHAMPIONS.search(text(i))]
     items = [i for i in items if ARSENAL.search(text(i))]
+    add_missing_images([i for i in {i["link"]: i for i in items + cl_items}.values()
+                        if now - i["when"] < timedelta(days=7)])
     for code, comp in LEAGUES.items():
         url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{code}/teams/359/schedule?fixture=true"
         try:
