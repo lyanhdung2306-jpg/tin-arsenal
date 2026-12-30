@@ -11,6 +11,7 @@ FEEDS = {
     "Thanh Niên": "https://thanhnien.vn/rss/the-thao.rss",
     "VietnamNet": "https://vietnamnet.vn/rss/the-thao.rss",
     "Dân Trí": "https://dantri.com.vn/rss/the-thao.rss",
+    "24h": "https://cdn.24h.com.vn/upload/rss/bongda.rss",
 }
 ARSENAL = re.compile(r"\b(arsenal|pháo thủ|arteta)\b", re.I)
 CHAMPIONS = re.compile(r"\b(champions league|cúp c1|c1 châu âu)\b", re.I)
@@ -153,7 +154,7 @@ article>a>img{{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;borde
 <h1>Tin Arsenal</h1><small>Cập nhật {now.astimezone(VN):%d/%m/%Y %H:%M} (giờ Việt Nam)</small>{warn}
 <nav><button data-t="lich">Lịch &amp; Nhận định</button><button data-t="tin">Tin &amp; Chuyển nhượng</button><button data-t="c1">Champions League</button></nav>
 <section id="lich"><h2>Lịch thi đấu</h2>{matches}<h2>Nhận định</h2>{news_html(group(previews))}</section>
-<section id="tin"><h2>Chuyển nhượng</h2>{news_html(group([i for i in others if is_tr(i)]))}<h2>Tin tức</h2>{news_html(group([i for i in others if not is_tr(i)]))}</section>
+<section id="tin"><p><a href="https://baomoi.com/arsenal-t31093014.epi">Xem thêm tin Arsenal trên Báo Mới →</a></p><h2>Chuyển nhượng</h2>{news_html(group([i for i in others if is_tr(i)]))}<h2>Tin tức</h2>{news_html(group([i for i in others if not is_tr(i)]))}</section>
 <section id="c1"><h2>Champions League</h2>{news_html(group(cl))}</section>
 <script>
 const tabs=document.querySelectorAll("nav button");
