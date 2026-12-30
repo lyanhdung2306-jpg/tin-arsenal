@@ -1,0 +1,115 @@
+"""Tạo trang tin Arsenal (site/index.html). Chỉ dùng thư viện chuẩn của Python."""
+import html, json, pathlib, re, urllib.request
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+
+VN = timezone(timedelta(hours=7))
+FEEDS = {
+    "BBC Sport": "https://feeds.bbci.co.uk/sport/football/teams/arsenal/rss.xml",
+    "Sky Sports": "https://www.skysports.com/rss/11670",
+    "The Guardian": "https://www.theguardian.com/football/arsenal/rss",
+}
+TRANSFER = re.compile(r"\b(transfers?|sign(s|ed|ing)?|bids?|loan(ed)?|deals?|fee|contract|medical|linked|targets?)\b", re.I)
+STOP = set("arsenal the a an and or of to in on for with as at is are be from after over how why what his their this that will has have gunners news live".split())
+LEAGUES = {"eng.1": "Ngoại hạng Anh", "uefa.champions": "Champions League",
+           "eng.fa": "FA Cup", "eng.league_cup": "League Cup"}
+
+def get(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (arsenal-news)"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read()
+
+def clean(s):
+    return html.unescape(re.sub(r"<[^>]+>", " ", s or "")).strip()
+
+def parse_feed(data, source):
+    out = []
+    for it in ET.fromstring(data).iter("item"):
+        title, link = clean(it.findtext("title")), (it.findtext("link") or "").strip()
+        if not title or not link.startswith("http"):
+            continue
+        try:
+            when = parsedate_to_datetime(it.findtext("pubDate"))
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+        except Exception:
+            continue
+        summary = clean(it.findtext("description"))
+        if len(summary) > 160:
+            summary = summary[:160].rsplit(" ", 1)[0] + "…"
+        out.append(dict(title=title, link=link, when=when, summary=summary, source=source))
+    return out
+
+def words(title):
+    return {w for w in re.findall(r"[a-zà-ÿ]{3,}", title.lower()) if w not in STOP}
+
+def group(items):
+    """Gộp các bài cùng một chuyện; chuyện được nhiều nguồn đưa sẽ đứng trước."""
+    groups = []
+    for it in sorted(items, key=lambda x: x["when"], reverse=True):
+        w = words(it["title"])
+        for g in groups:
+            if len(w & g["words"]) >= 3:
+                g["sources"].add(it["source"])
+                break
+        else:
+            groups.append(dict(item=it, words=w, sources={it["source"]}))
+    groups.sort(key=lambda g: (len(g["sources"]), g["item"]["when"]), reverse=True)
+    return groups
+
+def parse_fixtures(data, comp, now):
+    out = []
+    for e in json.loads(data).get("events", []):
+        when = datetime.fromisoformat(e["date"].replace("Z", "+00:00"))
+        if when > now:
+            out.append((when, e["name"], comp))
+    return out
+
+def news_html(groups):
+    if not groups:
+        return "<p>Chưa có tin.</p>"
+    e = html.escape
+    return "".join(
+        f'<article><a href="{e(g["item"]["link"])}">{e(g["item"]["title"])}</a>'
+        f'<p>{e(g["item"]["summary"])}</p><small>{e(", ".join(sorted(g["sources"])))} · '
+        f'{g["item"]["when"].astimezone(VN):%d/%m %H:%M}</small></article>'
+        for g in groups[:15])
+
+def render(items, fixtures, errors, now):
+    recent = [i for i in items if now - i["when"] < timedelta(days=7)]
+    is_tr = lambda i: bool(TRANSFER.search(i["title"]))
+    matches = "".join(
+        f"<article><b>{w.astimezone(VN):%d/%m · %H:%M}</b> {html.escape(n)}<br><small>{c}</small></article>"
+        for w, n, c in sorted(fixtures)[:8]) or "<p>Chưa lấy được lịch.</p>"
+    warn = f"<p><small>Không tải được: {html.escape(', '.join(errors))}</small></p>" if errors else ""
+    return f"""<!doctype html><html lang="vi"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Tin Arsenal</title>
+<style>body{{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:auto;padding:16px}}
+h1,h2{{color:#db0007}}article{{border-bottom:1px solid #8884;padding:10px 0}}a{{color:inherit;font-weight:600}}
+p{{margin:4px 0}}small{{opacity:.7}}:root{{color-scheme:light dark}}</style>
+<h1>Tin Arsenal</h1><small>Cập nhật {now.astimezone(VN):%d/%m/%Y %H:%M} (giờ Việt Nam)</small>{warn}
+<h2>Lịch thi đấu</h2>{matches}
+<h2>Chuyển nhượng</h2>{news_html(group([i for i in recent if is_tr(i)]))}
+<h2>Tin nổi bật</h2>{news_html(group([i for i in recent if not is_tr(i)]))}</html>"""
+
+def main():
+    now, items, fixtures, errors = datetime.now(timezone.utc), [], [], []
+    for name, url in FEEDS.items():
+        try:
+            items += parse_feed(get(url), name)
+        except Exception as ex:
+            errors.append(name); print(name, ex)
+    for code, comp in LEAGUES.items():
+        url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{code}/teams/359/schedule?fixture=true"
+        try:
+            fixtures += parse_fixtures(get(url), comp, now)
+        except Exception as ex:
+            errors.append("lịch " + comp); print(comp, ex)
+    if not items and not fixtures:
+        raise SystemExit("Không tải được nguồn nào, giữ nguyên trang cũ.")
+    pathlib.Path("site").mkdir(exist_ok=True)
+    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now), encoding="utf-8")
+
+if __name__ == "__main__":
+    main()
