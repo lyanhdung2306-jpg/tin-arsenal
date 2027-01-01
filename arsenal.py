@@ -20,7 +20,6 @@ PV_FEEDS = {
 }
 PV_EN = re.compile(r"\b(preview|predict\w*|team news|line-?ups?)\b", re.I)
 ARSENAL = re.compile(r"\b(arsenal|pháo thủ|arteta)\b", re.I)
-CHAMPIONS = re.compile(r"\b(champions league|cúp c1|c1 châu âu)\b", re.I)
 BETTING = re.compile(r"(soi kèo|tỷ lệ kèo|tỷ lệ cược|nhà cái|cá cược)", re.I)
 TRANSFER = re.compile(r"\b(chuyển nhượng|chiêu mộ|gia hạn|hợp đồng|cho mượn|gia nhập|đàm phán|hỏi mua|mua|bán(?! kết)|tân binh)\b", re.I)
 PREVIEW = re.compile(r"\b(nhận định|dự đoán|phân tích|đội hình|chấm điểm|trước trận|đại chiến|lịch thi đấu)\b", re.I)
@@ -122,7 +121,7 @@ def teams_of(event):
         out = []
         for c in comps:
             t = c["team"]
-            logos = t.get("logos") or []
+            logos = t.get("logos") or ([{"href": t["logo"]}] if t.get("logo") else [])
             logo = logos[0]["href"] if logos else f"https://a.espncdn.com/i/teamlogos/soccer/500/{t['id']}.png"
             out.append((t["displayName"], logo))
         if len(out) == 2:
@@ -240,6 +239,36 @@ def collect_c1(errors):
     except Exception as ex:
         errors.append("bảng xếp hạng C1"); print("bxh c1", ex)
         return []
+
+def parse_c1_matches(data, now):
+    """Các trận C1 chưa đá, trận gần nhất đứng trước."""
+    out = []
+    for event in json.loads(data).get("events", []):
+        when = datetime.fromisoformat(event["date"].replace("Z", "+00:00"))
+        if when > now:
+            out.append((when, teams_of(event)))
+    return sorted(out, key=lambda m: m[0])[:36]  # đủ hai lượt trận
+
+def collect_c1_matches(now, errors):
+    span = f"{now:%Y%m%d}-{now + timedelta(days=100):%Y%m%d}"
+    url = ("https://site.api.espn.com/apis/site/v2/sports/soccer/uefa.champions/scoreboard"
+           f"?dates={span}&limit=200")
+    try:
+        return parse_c1_matches(get(url), now)
+    except Exception as ex:
+        errors.append("lịch C1"); print("lịch c1", ex)
+        return []
+
+def c1_matches_html(matches):
+    out, day = [], ""
+    for when, teams in matches:
+        local = when.astimezone(VN)
+        if f"{local:%d/%m}" != day:
+            day = f"{local:%d/%m}"
+            out.append(f"<h3>Ngày {day}</h3>")
+        css = ' class="me"' if any(name == "Arsenal" for name, _ in teams) else ""
+        out.append(f"<article{css}><b>{local:%H:%M}</b><br>{match_html(teams)}</article>")
+    return "".join(out) or "<p>Chưa lấy được lịch thi đấu.</p>"
 
 def collect_tables(errors):
     out = []
@@ -487,7 +516,7 @@ def other_leagues_html(items):
                    f'{news_html(groups)}</details>')
     return "".join(out)
 
-def render(items, fixtures, errors, now, cl_items=(), foreign=(), videos=(), tables=(), results=(), c1=(), team_items=(), other_items=()):
+def render(items, fixtures, errors, now, c1_matches=(), foreign=(), videos=(), tables=(), results=(), c1=(), team_items=(), other_items=()):
     recent = [i for i in items if now - i["when"] < timedelta(days=7)]
     is_tr = lambda i: bool(TRANSFER.search(i["title"]))
     matches = "".join(
@@ -500,7 +529,6 @@ def render(items, fixtures, errors, now, cl_items=(), foreign=(), videos=(), tab
     is_pv = lambda i: bool(PREVIEW.search(i["title"]))
     previews = [i for i in recent if is_pv(i)]
     others = [i for i in recent if not is_pv(i)]
-    cl = [i for i in cl_items if now - i["when"] < timedelta(days=7)]
     foreign_html = ("<h2>Báo nước ngoài (tiếng Anh)</h2>" +
                     news_html([dict(item=i, sources={i["source"]}) for i in foreign])) if foreign else ""
     return f"""<!doctype html><html lang="vi"><meta charset="utf-8">
@@ -513,7 +541,7 @@ p{{margin:4px 0}}body{{min-height:100vh;touch-action:pan-y pinch-zoom}}.player,.
 nav button{{flex:1;padding:8px 2px;border:1px solid #db0007;border-radius:8px;background:none;color:inherit;font:600 13px system-ui}}
 nav button.on{{background:#db0007;color:#fff}}
 table{{width:100%;border-collapse:collapse;font-size:13px}}th,td{{padding:8px 2px;text-align:center;border-bottom:1px solid #8884}}
-th.team,td.team{{text-align:left}}td.team img{{vertical-align:middle;object-fit:contain;margin-right:4px}}tr.me{{background:#db000722;font-weight:600}}
+th.team,td.team{{text-align:left}}td.team img{{vertical-align:middle;object-fit:contain;margin-right:4px}}article.me{{background:#db000714}}tr.me{{background:#db000722;font-weight:600}}
 tr.z1 td:first-child{{border-left:4px solid #15803d}}tr.z2 td:first-child{{border-left:4px solid #d97706}}tr.z3 td:first-child{{border-left:4px solid #b91c1c}}
 summary{{padding:12px 0;font-weight:600;border-bottom:1px solid #8884}}summary i{{display:inline-block;width:18px;margin-left:3px;border-radius:4px;color:#fff;font:normal 700 11px/18px system-ui;text-align:center}}
 i.T{{background:#15803d}}i.H{{background:#6b7280}}i.B{{background:#b91c1c}}
@@ -524,7 +552,7 @@ article>a>img{{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;borde
 <nav><button data-t="lich">Lịch</button><button data-t="tin">Tin tức</button><button data-t="c1">Cúp C1</button><button data-t="video">Video</button><button data-t="bxh">BXH</button></nav>
 <section id="lich">{sub_tabs("lich", ["Lịch & Nhận định", "Kết quả Big 6"])}<div class="league" data-s="lich" data-l="0"><h2>Lịch thi đấu</h2>{matches}<h2>Nhận định</h2>{news_html(group(previews)) if previews or not foreign else ""}{foreign_html}</div><div class="league" data-s="lich" data-l="1">{results_html(results)}</div></section>
 <section id="tin">{sub_tabs("tin", ["Tin Big 6", "Chuyển nhượng", "Giải khác"])}<div class="league" data-s="tin" data-l="0"><h2>Tin tức Big 6</h2>{by_team_html([i for i in pool if not is_tr(i)])}</div><div class="league" data-s="tin" data-l="1"><h2>Chuyển nhượng Big 6</h2><p><a href="https://baomoi.com/arsenal-t31093014.epi">Xem thêm tin Arsenal trên Báo Mới →</a></p>{by_team_html([i for i in pool if is_tr(i)])}</div><div class="league" data-s="tin" data-l="2"><h2>Tin giải khác</h2>{other_leagues_html(others_news)}</div></section>
-<section id="c1">{sub_tabs("c1", ["Bảng xếp hạng", "Tin tức"])}<div class="league" data-s="c1" data-l="0"><h2>Vòng phân hạng</h2><p><small>Xanh: 1–8 vào thẳng vòng 1/8 · Vàng: 9–24 đá play-off · Đỏ: 25–36 bị loại. <a href="https://www.uefa.com/uefachampionsleague/standings/">Xem trên UEFA.com →</a></small></p>{table_html(c1, True)}</div><div class="league" data-s="c1" data-l="1"><h2>Champions League</h2>{news_html(group(cl))}</div></section>
+<section id="c1">{sub_tabs("c1", ["Bảng xếp hạng", "Lịch thi đấu"])}<div class="league" data-s="c1" data-l="0"><h2>Vòng phân hạng</h2><p><small>Xanh: 1–8 vào thẳng vòng 1/8 · Vàng: 9–24 đá play-off · Đỏ: 25–36 bị loại. <a href="https://www.uefa.com/uefachampionsleague/standings/">Xem trên UEFA.com →</a></small></p>{table_html(c1, True)}</div><div class="league" data-s="c1" data-l="1"><h2>Các trận sắp tới</h2><p><small>Giờ Việt Nam</small></p>{c1_matches_html(c1_matches)}</div></section>
 <section id="video">{videos_html(videos)}</section>
 <section id="bxh">{tables_html(tables)}</section>
 <script>
@@ -592,11 +620,10 @@ def main():
     # Báo trong nước chỉ có mục thể thao chung: bỏ bài cá cược rồi lọc theo từ khóa.
     text = lambda i: i["title"] + " " + i["summary"]
     items = [i for i in items if not BETTING.search(text(i))]
-    cl_items = [i for i in items if CHAMPIONS.search(text(i))]
     team_items = [i for i in items if teams_in(i)]
     other_items = [i for i in items if any(in_league(i, x) for x in OTHER_NEWS.values())]
     items = [i for i in items if ARSENAL.search(text(i))]
-    add_missing_images([i for i in {i["link"]: i for i in items + cl_items + team_items + other_items}.values()
+    add_missing_images([i for i in {i["link"]: i for i in items + team_items + other_items}.values()
                         if now - i["when"] < timedelta(days=7)])
     pv = []
     for name, url in PV_FEEDS.items():
@@ -615,7 +642,7 @@ def main():
     if not items and not fixtures:
         raise SystemExit("Không tải được nguồn nào, giữ nguyên trang cũ.")
     pathlib.Path("site").mkdir(exist_ok=True)
-    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, cl_items, foreign, collect_videos(now, errors), collect_tables(errors), collect_results(errors), collect_c1(errors), team_items, other_items), encoding="utf-8")
+    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, collect_c1_matches(now, errors), foreign, collect_videos(now, errors), collect_tables(errors), collect_results(errors), collect_c1(errors), team_items, other_items), encoding="utf-8")
 
 if __name__ == "__main__":
     main()
