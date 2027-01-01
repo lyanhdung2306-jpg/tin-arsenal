@@ -241,23 +241,27 @@ def collect_c1(errors):
         return []
 
 def parse_c1_matches(data, now):
-    """Các trận C1 chưa đá, trận gần nhất đứng trước."""
-    out = []
+    """Các trận C1 chưa đá trong lịch của một đội: {(giờ, tên trận): (giờ, hai đội)}."""
+    out = {}
     for event in json.loads(data).get("events", []):
         when = datetime.fromisoformat(event["date"].replace("Z", "+00:00"))
         if when > now:
-            out.append((when, teams_of(event)))
-    return sorted(out, key=lambda m: m[0])[:36]  # đủ hai lượt trận
+            out[(when, event["name"])] = (when, teams_of(event))
+    return out
 
-def collect_c1_matches(now, errors):
-    span = f"{now:%Y%m%d}-{now + timedelta(days=100):%Y%m%d}"
-    url = ("https://site.api.espn.com/apis/site/v2/sports/soccer/uefa.champions/scoreboard"
-           f"?dates={span}&limit=200")
-    try:
-        return parse_c1_matches(get(url), now)
-    except Exception as ex:
-        errors.append("lịch C1"); print("lịch c1", ex)
-        return []
+def collect_c1_matches(table, now, errors):
+    """Gộp lịch của cả 36 đội (cùng địa chỉ đang dùng cho lịch Arsenal), bỏ trận trùng."""
+    found, failed = {}, 0
+    for row in table:
+        url = ("https://site.api.espn.com/apis/site/v2/sports/soccer/uefa.champions/"
+               f"teams/{row['id']}/schedule?fixture=true")
+        try:
+            found.update(parse_c1_matches(get(url), now))
+        except Exception as ex:
+            failed += 1; print("lịch c1", row["team"], ex)
+    if failed or not table:
+        errors.append("lịch C1" + (f" ({failed} đội)" if failed else ""))
+    return sorted(found.values(), key=lambda m: m[0])[:36]  # đủ hai lượt trận
 
 def c1_matches_html(matches):
     out, day = [], ""
@@ -642,7 +646,9 @@ def main():
     if not items and not fixtures:
         raise SystemExit("Không tải được nguồn nào, giữ nguyên trang cũ.")
     pathlib.Path("site").mkdir(exist_ok=True)
-    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, collect_c1_matches(now, errors), foreign, collect_videos(now, errors), collect_tables(errors), collect_results(errors), collect_c1(errors), team_items, other_items), encoding="utf-8")
+    c1_table = collect_c1(errors)
+    c1_matches = collect_c1_matches(c1_table, now, errors)
+    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, c1_matches, foreign, collect_videos(now, errors), collect_tables(errors), collect_results(errors), c1_table, team_items, other_items), encoding="utf-8")
 
 if __name__ == "__main__":
     main()
