@@ -1,5 +1,5 @@
 """Tạo trang tin Arsenal (site/index.html). Chỉ dùng thư viện chuẩn của Python."""
-import html, json, pathlib, re, urllib.request
+import html, json, os, pathlib, re, unicodedata, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -173,7 +173,138 @@ def foreign_previews(items, now):
             out.append(i)
     return out[:8]
 
-def render(items, fixtures, errors, now, cl_items=(), foreign=()):
+# ---------- Video highlight (YouTube Data API) ----------
+# (tên giải, mã ESPN, tham số tìm kênh, tên kênh)
+VIDEO_LEAGUES = [
+    ("Ngoại hạng Anh", "eng.1", {"forHandle": "@FPTBongDaOfficial"}, "FPT Bóng Đá"),
+    ("La Liga", "esp.1", {"forHandle": "@LaLiga"}, "LALIGA"),
+    ("Bundesliga", "ger.1", {"id": "UC6UL29enLNe4mqwTfAyeNuw"}, "Bundesliga"),
+    ("Ligue 1", "fra.1", {"id": "UCQsH5XtIc9hONE1BQjucM0g"}, "Ligue 1"),
+]
+# Cách gọi khác của đội trong tiêu đề video (đã bỏ dấu, viết thường).
+ALIASES = {
+    "manchester city": ["man city"], "manchester united": ["man utd", "man united"],
+    "tottenham hotspur": ["tottenham", "spurs"], "newcastle united": ["newcastle"],
+    "brighton hove albion": ["brighton"], "nottingham forest": ["nottingham", "forest"],
+    "afc bournemouth": ["bournemouth"], "leeds united": ["leeds"], "coventry city": ["coventry"],
+    "ipswich town": ["ipswich"], "hull city": ["hull"],
+    "atletico madrid": ["atletico", "atleti"], "athletic club": ["athletic bilbao", "athletic"],
+    "real betis": ["betis"], "celta vigo": ["celta"],
+    "bayern munich": ["bayern"], "borussia dortmund": ["dortmund", "bvb"],
+    "bayer leverkusen": ["leverkusen"], "rb leipzig": ["leipzig"], "eintracht frankfurt": ["frankfurt"],
+    "vfb stuttgart": ["stuttgart"], "borussia monchengladbach": ["gladbach", "monchengladbach"],
+    "paris saint germain": ["psg", "paris sg"], "as monaco": ["monaco"],
+    "olympique marseille": ["marseille"], "marseille": ["marseille"], "lyon": ["olympique lyonnais"],
+    "lille": ["losc"], "stade rennais": ["rennes"],
+}
+HIGHLIGHT = re.compile(r"highlight|resum|zusammenfassung", re.I)
+NOT_WANTED = re.compile(r"\b(women|nu|femenin\w*|feminin\w*|frauen|u1[789]|u2[013]|youth|efootball|fc ?2[67]|simulation)\b|#shorts", re.I)
+OTHER_CUPS = re.compile(r"champions league|europa|conference league|fa cup|carabao|cup c[123]", re.I)
+
+def plain(text):
+    text = unicodedata.normalize("NFKD", text.lower())
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return " ".join(re.findall(r"[a-z0-9]+", text))
+
+def names_of(team):
+    name = plain(team)
+    short = " ".join(w for w in name.split() if w not in ("fc", "cf", "afc", "sc"))
+    return {name, short, *ALIASES.get(name, []), *ALIASES.get(short, [])} - {""}
+
+def mentions(title, team):
+    t = f" {plain(title)} "
+    return any(f" {n} " in t for n in names_of(team))
+
+def standings(code):
+    """Tên các đội theo thứ hạng, đội đầu bảng đứng trước."""
+    data = json.loads(get(f"https://site.api.espn.com/apis/v2/sports/soccer/{code}/standings"))
+    rows = []
+    for e in data["children"][0]["standings"]["entries"]:
+        rank = next(s["value"] for s in e["stats"] if s["name"] == "rank")
+        rows.append((rank, e["team"]["displayName"]))
+    return [name for _, name in sorted(rows)]
+
+def seconds(duration):
+    m = re.fullmatch(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?", duration or "")
+    return sum(int(v or 0) * k for v, k in zip(m.groups(), (3600, 60, 1))) if m else 0
+
+def youtube(endpoint, key, **params):
+    query = urllib.parse.urlencode(dict(params, key=key))
+    return json.loads(get(f"https://www.googleapis.com/youtube/v3/{endpoint}?{query}"))
+
+def playable_in_vietnam(video):
+    limit = video["contentDetails"].get("regionRestriction", {})
+    if "VN" in limit.get("blocked", []) or ("allowed" in limit and "VN" not in limit["allowed"]):
+        return False
+    return video["status"].get("embeddable", False)
+
+def wanted(video, table, mixed):
+    title = video["snippet"]["title"]
+    if not HIGHLIGHT.search(title) or NOT_WANTED.search(plain(title)) or "#shorts" in title.lower():
+        return False
+    if not 60 <= seconds(video["contentDetails"].get("duration")) <= 25 * 60:
+        return False
+    if not any(mentions(title, t) for t in table[:5]):
+        return False
+    # Kênh đăng nhiều giải: đòi đủ 2 đội cùng giải để không lẫn cúp châu Âu.
+    if mixed and (OTHER_CUPS.search(title) or sum(mentions(title, t) for t in table) < 2):
+        return False
+    return playable_in_vietnam(video)
+
+def league_videos(key, table, channel, mixed, now):
+    info = youtube("channels", key, part="contentDetails", **channel)
+    playlist = info["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
+    season = datetime(now.year if now.month >= 8 else now.year - 1, 8, 1, tzinfo=timezone.utc)
+    found, page = [], ""
+    for _ in range(10):  # tối đa 500 video mới nhất của kênh
+        batch = youtube("playlistItems", key, part="contentDetails", playlistId=playlist,
+                        maxResults=50, **({"pageToken": page} if page else {}))
+        ids = ",".join(i["contentDetails"]["videoId"] for i in batch.get("items", []))
+        if not ids:
+            break
+        videos = youtube("videos", key, part="snippet,contentDetails,status", id=ids)["items"]
+        dated = [(datetime.fromisoformat(v["snippet"]["publishedAt"].replace("Z", "+00:00")), v)
+                 for v in videos]
+        found += [dict(id=v["id"], title=v["snippet"]["title"], when=w)
+                  for w, v in dated if w >= season and wanted(v, table, mixed)]
+        page = batch.get("nextPageToken", "")
+        if len(found) >= 8 or not page or any(w < season for w, _ in dated):
+            break
+    return sorted(found, key=lambda v: v["when"], reverse=True)[:8]
+
+def collect_videos(now, errors):
+    key = os.environ.get("YT_API_KEY", "").strip()
+    if not key:
+        return []
+    out = []
+    for league, code, channel, source in VIDEO_LEAGUES:
+        entry = dict(league=league, source=source, top=[], items=[])
+        try:
+            table = standings(code)
+            entry["top"] = table[:5]
+            entry["items"] = league_videos(key, table, channel, code == "eng.1", now)
+        except Exception as ex:
+            errors.append("video " + league); print("video", league, ex)
+        out.append(entry)
+    return out
+
+def videos_html(videos):
+    if not videos:
+        return "<p>Chưa cài khóa YouTube (YT_API_KEY) nên chưa có video.</p>"
+    e, out = html.escape, []
+    for v in videos:
+        out.append(f'<h2>{e(v["league"])}</h2><p><small>Top 5: {e(", ".join(v["top"]) or "chưa lấy được")}'
+                   f' · Nguồn: {e(v["source"])}</small></p>')
+        for i in v["items"]:
+            out.append(
+                f'<article><div class="player" data-id="{e(i["id"])}"><button class="play" aria-label="Phát video">'
+                f'<img src="https://i.ytimg.com/vi/{e(i["id"])}/hqdefault.jpg" alt="" loading="lazy"><span>▶</span>'
+                f'</button></div><h3>{e(i["title"])}</h3><small>{i["when"].astimezone(VN):%d/%m %H:%M}</small></article>')
+        if len(v["items"]) < 6:
+            out.append(f'<p><small>Hiện chỉ tìm được {len(v["items"])} video phát được tại Việt Nam.</small></p>')
+    return "".join(out)
+
+def render(items, fixtures, errors, now, cl_items=(), foreign=(), videos=()):
     recent = [i for i in items if now - i["when"] < timedelta(days=7)]
     is_tr = lambda i: bool(TRANSFER.search(i["title"]))
     matches = "".join(
@@ -190,15 +321,18 @@ def render(items, fixtures, errors, now, cl_items=(), foreign=()):
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Tin Arsenal</title>
 <style>body{{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:auto;padding:16px}}
 h1,h2{{color:#db0007}}article{{border-bottom:1px solid #8884;padding:10px 0}}a{{color:inherit;font-weight:600}}
-p{{margin:4px 0}}body{{min-height:100vh;touch-action:pan-y pinch-zoom}}nav{{position:sticky;top:0;z-index:10;display:flex;gap:6px;padding:8px 0;background:Canvas}}
+p{{margin:4px 0}}body{{min-height:100vh;touch-action:pan-y pinch-zoom}}.player,.play{{display:block;width:100%;aspect-ratio:16/9;position:relative}}.play{{padding:0;border:0;background:#000;border-radius:8px;overflow:hidden}}
+.play img{{width:100%;height:100%;object-fit:cover;display:block}}.play span{{position:absolute;inset:0;margin:auto;width:56px;height:40px;line-height:40px;background:#db0007;color:#fff;border-radius:10px}}
+.player iframe{{width:100%;height:100%;border:0;border-radius:8px}}nav{{position:sticky;top:0;z-index:10;display:flex;gap:6px;padding:8px 0;background:Canvas}}
 nav button{{flex:1;padding:8px 4px;border:1px solid #db0007;border-radius:8px;background:none;color:inherit;font:600 13px system-ui}}
 nav button.on{{background:#db0007;color:#fff}}h3{{font-size:18px;line-height:1.35;margin:8px 0 4px}}
 article>a>img{{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px}}small{{opacity:.7}}:root{{color-scheme:light dark}}</style>
 <h1>Tin Arsenal</h1><small>Cập nhật {now.astimezone(VN):%d/%m/%Y %H:%M} (giờ Việt Nam)</small>{warn}
-<nav><button data-t="lich">Lịch &amp; Nhận định</button><button data-t="tin">Tin &amp; Chuyển nhượng</button><button data-t="c1">Champions League</button></nav>
+<nav><button data-t="lich">Lịch &amp; Nhận định</button><button data-t="tin">Tin &amp; Chuyển nhượng</button><button data-t="c1">Champions League</button><button data-t="video">Video</button></nav>
 <section id="lich"><h2>Lịch thi đấu</h2>{matches}<h2>Nhận định</h2>{news_html(group(previews)) if previews or not foreign else ""}{foreign_html}</section>
 <section id="tin"><p><a href="https://baomoi.com/arsenal-t31093014.epi">Xem thêm tin Arsenal trên Báo Mới →</a></p><h2>Chuyển nhượng</h2>{news_html(group([i for i in others if is_tr(i)]))}<h2>Tin tức</h2>{news_html(group([i for i in others if not is_tr(i)]))}</section>
 <section id="c1"><h2>Champions League</h2>{news_html(group(cl))}</section>
+<section id="video">{videos_html(videos)}</section>
 <script>
 const tabs=document.querySelectorAll("nav button");
 function show(id){{
@@ -208,6 +342,19 @@ function show(id){{
 }}
 tabs.forEach(x=>x.onclick=()=>{{history.replaceState(null,"","#"+x.dataset.t);show(x.dataset.t);scrollTo(0,0)}});
 show(location.hash.slice(1));
+// Bấm ảnh mới tải trình phát YouTube; mỗi lúc chỉ phát một video.
+let playing=null;
+function stopVideo(){{
+  if(playing){{playing.box.innerHTML=playing.html;playing=null}}
+}}
+document.addEventListener("click",e=>{{
+  const b=e.target.closest(".play");
+  if(!b){{if(e.target.closest("nav button"))stopVideo();return}}
+  stopVideo();
+  const box=b.parentNode;
+  playing={{box,html:box.innerHTML}};
+  box.innerHTML=`<iframe src="https://www.youtube-nocookie.com/embed/${{box.dataset.id}}?autoplay=1&playsinline=1" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+}});
 // Vuốt ngang để chuyển tab. Bỏ qua mép màn hình vì Safari dùng để quay lại.
 let x0=null,y0=0;
 addEventListener("touchstart",e=>{{
@@ -256,7 +403,7 @@ def main():
     if not items and not fixtures:
         raise SystemExit("Không tải được nguồn nào, giữ nguyên trang cũ.")
     pathlib.Path("site").mkdir(exist_ok=True)
-    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, cl_items, foreign), encoding="utf-8")
+    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, cl_items, foreign, collect_videos(now, errors)), encoding="utf-8")
 
 if __name__ == "__main__":
     main()
