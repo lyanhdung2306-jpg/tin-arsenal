@@ -291,8 +291,11 @@ def collect_videos(now, errors):
 def videos_html(videos):
     if not videos:
         return "<p>Chưa cài khóa YouTube (YT_API_KEY) nên chưa có video.</p>"
-    e, out = html.escape, []
-    for v in videos:
+    e = html.escape
+    buttons = "".join(f'<button data-l="{n}">{e(v["league"])}</button>' for n, v in enumerate(videos))
+    out = [f'<div class="sub">{buttons}</div>']
+    for n, v in enumerate(videos):
+        out.append(f'<div class="league" data-l="{n}">')
         out.append(f'<h2>{e(v["league"])}</h2><p><small>Top 5: {e(", ".join(v["top"]) or "chưa lấy được")}'
                    f' · Nguồn: {e(v["source"])}</small></p>')
         for i in v["items"]:
@@ -302,6 +305,7 @@ def videos_html(videos):
                 f'</button></div><h3>{e(i["title"])}</h3><small>{i["when"].astimezone(VN):%d/%m %H:%M}</small></article>')
         if len(v["items"]) < 6:
             out.append(f'<p><small>Hiện chỉ tìm được {len(v["items"])} video phát được tại Việt Nam.</small></p>')
+        out.append("</div>")
     return "".join(out)
 
 def render(items, fixtures, errors, now, cl_items=(), foreign=(), videos=()):
@@ -325,7 +329,9 @@ p{{margin:4px 0}}body{{min-height:100vh;touch-action:pan-y pinch-zoom}}.player,.
 .play img{{width:100%;height:100%;object-fit:cover;display:block}}.play span{{position:absolute;inset:0;margin:auto;width:56px;height:40px;line-height:40px;background:#db0007;color:#fff;border-radius:10px}}
 .player iframe{{width:100%;height:100%;border:0;border-radius:8px}}nav{{position:sticky;top:0;z-index:10;display:flex;gap:6px;padding:8px 0;background:Canvas}}
 nav button{{flex:1;padding:8px 4px;border:1px solid #db0007;border-radius:8px;background:none;color:inherit;font:600 13px system-ui}}
-nav button.on{{background:#db0007;color:#fff}}h3{{font-size:18px;line-height:1.35;margin:8px 0 4px}}
+nav button.on{{background:#db0007;color:#fff}}
+.sub{{display:flex;gap:4px;padding:8px 0}}.sub button{{flex:1;padding:8px 2px;border:0;border-bottom:3px solid transparent;background:none;color:inherit;font:600 13px system-ui}}
+.sub button.on{{border-color:#db0007;color:#db0007}}h3{{font-size:18px;line-height:1.35;margin:8px 0 4px}}
 article>a>img{{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px}}small{{opacity:.7}}:root{{color-scheme:light dark}}</style>
 <h1>Tin Arsenal</h1><small>Cập nhật {now.astimezone(VN):%d/%m/%Y %H:%M} (giờ Việt Nam)</small>{warn}
 <nav><button data-t="lich">Lịch &amp; Nhận định</button><button data-t="tin">Tin &amp; Chuyển nhượng</button><button data-t="c1">Champions League</button><button data-t="video">Video</button></nav>
@@ -355,6 +361,14 @@ document.addEventListener("click",e=>{{
   playing={{box,html:box.innerHTML}};
   box.innerHTML=`<iframe src="https://www.youtube-nocookie.com/embed/${{box.dataset.id}}?autoplay=1&playsinline=1" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
 }});
+// Tab con của từng giải trong mục Video.
+const subs=[...document.querySelectorAll(".sub button")];
+function showLeague(n){{
+  document.querySelectorAll(".league").forEach(x=>x.hidden=x.dataset.l!==n);
+  subs.forEach(x=>x.className=x.dataset.l===n?"on":"");
+}}
+subs.forEach(x=>x.onclick=()=>{{stopVideo();showLeague(x.dataset.l);scrollTo(0,0)}});
+showLeague("0");
 // Vuốt ngang để chuyển tab. Bỏ qua mép màn hình vì Safari dùng để quay lại.
 let x0=null,y0=0;
 addEventListener("touchstart",e=>{{
@@ -367,8 +381,14 @@ addEventListener("touchend",e=>{{
   const t=e.changedTouches[0],dx=t.clientX-x0,dy=t.clientY-y0;
   x0=null;
   if(Math.abs(dx)<60||Math.abs(dx)<Math.abs(dy)*1.5)return;
-  const list=[...tabs],i=list.findIndex(b=>b.className==="on"),next=list[i+(dx<0?1:-1)];
-  if(next)next.click();
+  const step=dx<0?1:-1,list=[...tabs],i=list.findIndex(b=>b.className==="on");
+  // Trong mục Video, vuốt qua các giải trước rồi mới sang tab chính khác.
+  if(list[i].dataset.t==="video"){{
+    const sub=subs[subs.findIndex(b=>b.className==="on")+step];
+    if(sub){{sub.click();return}}
+  }}
+  const next=list[i+step];
+  if(next){{stopVideo();next.click()}}
 }},{{passive:true}});
 </script></html>"""
 
