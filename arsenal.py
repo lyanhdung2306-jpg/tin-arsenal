@@ -225,7 +225,7 @@ def table_rows(code):
         stats = {x["name"]: x.get("value") for x in e["stats"] if "name" in x}
         logos = e["team"].get("logos") or [{}]
         rows.append(dict(
-            rank=int(stats["rank"]), team=e["team"]["displayName"], logo=logos[0].get("href", ""),
+            rank=int(stats["rank"]), id=e["team"].get("id", ""), team=e["team"]["displayName"], logo=logos[0].get("href", ""),
             **{k: int(stats.get(n) or 0) for k, n in (
                 ("played", "gamesPlayed"), ("won", "wins"), ("drawn", "ties"), ("lost", "losses"),
                 ("diff", "pointDifferential"), ("points", "points"))}))
@@ -243,6 +243,70 @@ def collect_tables(errors):
             rows = []; errors.append("bảng xếp hạng " + league); print("bxh", league, ex)
         out.append(dict(league=league, rows=rows))
     return out
+
+# ---------- Kết quả 5 trận gần nhất của Big 6 ----------
+RESULT_LEAGUES = dict(LEAGUES, **{"uefa.europa": "Europa League", "uefa.europa.conf": "Conference League"})
+
+def score_of(competitor):
+    score = competitor.get("score")
+    if isinstance(score, dict):
+        score = score.get("displayValue", score.get("value"))
+    text = str(int(score)) if isinstance(score, float) else str(score)
+    if competitor.get("shootoutScore") is not None:
+        text += f" ({int(float(competitor['shootoutScore']))})"  # luân lưu
+    return text
+
+def parse_results(data, comp, team_id):
+    out = []
+    for event in json.loads(data).get("events", []):
+        try:
+            match = event["competitions"][0]
+            status = match.get("status") or event.get("status")
+            if not status["type"]["completed"]:
+                continue
+            home, away = sorted(match["competitors"], key=lambda c: c["homeAway"] != "home")
+            me, other = (home, away) if str(home["team"]["id"]) == str(team_id) else (away, home)
+            mark = "T" if me.get("winner") else "B" if other.get("winner") else "H"
+            out.append(dict(
+                when=datetime.fromisoformat(event["date"].replace("Z", "+00:00")), comp=comp, mark=mark,
+                home=home["team"]["displayName"], away=away["team"]["displayName"],
+                score=f"{score_of(home)} – {score_of(away)}"))
+        except (KeyError, IndexError, TypeError, ValueError) as ex:
+            print("kết quả", comp, ex)
+    return out
+
+def collect_results(errors):
+    try:
+        ids = {r["team"]: r["id"] for r in table_rows("eng.1")}
+    except Exception as ex:
+        errors.append("kết quả Big 6"); print("kết quả", ex)
+        return []
+    out = []
+    for team in BIG_SIX:
+        matches = []
+        for code, comp in RESULT_LEAGUES.items():
+            try:
+                url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{code}/teams/{ids[team]}/schedule"
+                matches += parse_results(get(url), comp, ids[team])
+            except Exception as ex:
+                print("kết quả", team, comp, ex)
+                if code == "eng.1":
+                    errors.append("kết quả " + team)
+        matches.sort(key=lambda m: m["when"], reverse=True)
+        out.append(dict(team=team, matches=matches[:5]))
+    return out
+
+def results_html(results):
+    e, out = html.escape, []
+    for r in results:
+        badges = "".join(f'<i class="{m["mark"]}">{m["mark"]}</i>' for m in r["matches"])
+        rows = "".join(
+            f'<article><small>{m["when"].astimezone(VN):%d/%m} · {e(m["comp"])}</small><br>'
+            f'{e(m["home"])} <b>{e(m["score"])}</b> {e(m["away"])}</article>'
+            for m in r["matches"]) or "<p>Chưa lấy được kết quả.</p>"
+        out.append(f'<details{" open" if r["team"] == "Arsenal" else ""}><summary>{e(r["team"])} {badges}</summary>{rows}</details>')
+    return ("<h2>5 trận gần nhất</h2><p><small>T thắng · H hòa · B thua, trận mới nhất đứng trước. "
+            "Bấm tên đội để xem.</small></p>" + "".join(out)) if out else "<p>Chưa lấy được kết quả.</p>"
 
 def sub_tabs(section, names):
     buttons = "".join(f'<button data-s="{section}" data-l="{n}">{html.escape(x)}</button>' for n, x in enumerate(names))
@@ -362,7 +426,7 @@ def videos_html(videos):
         out.append("</div>")
     return "".join(out)
 
-def render(items, fixtures, errors, now, cl_items=(), foreign=(), videos=(), tables=()):
+def render(items, fixtures, errors, now, cl_items=(), foreign=(), videos=(), tables=(), results=()):
     recent = [i for i in items if now - i["when"] < timedelta(days=7)]
     is_tr = lambda i: bool(TRANSFER.search(i["title"]))
     matches = "".join(
@@ -386,12 +450,14 @@ nav button{{flex:1;padding:8px 2px;border:1px solid #db0007;border-radius:8px;ba
 nav button.on{{background:#db0007;color:#fff}}
 table{{width:100%;border-collapse:collapse;font-size:13px}}th,td{{padding:8px 2px;text-align:center;border-bottom:1px solid #8884}}
 th.team,td.team{{text-align:left}}td.team img{{vertical-align:middle;object-fit:contain;margin-right:4px}}tr.me{{background:#db000722;font-weight:600}}
+summary{{padding:12px 0;font-weight:600;border-bottom:1px solid #8884}}summary i{{display:inline-block;width:18px;margin-left:3px;border-radius:4px;color:#fff;font:normal 700 11px/18px system-ui;text-align:center}}
+i.T{{background:#15803d}}i.H{{background:#6b7280}}i.B{{background:#b91c1c}}
 .sub{{display:flex;gap:4px;padding:8px 0}}.sub button{{flex:1;padding:8px 2px;border:0;border-bottom:3px solid transparent;background:none;color:inherit;font:600 13px system-ui}}
 .sub button.on{{border-color:#db0007;color:#db0007}}h3{{font-size:18px;line-height:1.35;margin:8px 0 4px}}
 article>a>img{{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px}}small{{opacity:.7}}:root{{color-scheme:light dark}}</style>
 <h1>Tin Arsenal</h1><small>Cập nhật {now.astimezone(VN):%d/%m/%Y %H:%M} (giờ Việt Nam)</small>{warn}
 <nav><button data-t="lich">Lịch</button><button data-t="tin">Tin tức</button><button data-t="c1">Cúp C1</button><button data-t="video">Video</button><button data-t="bxh">BXH</button></nav>
-<section id="lich"><h2>Lịch thi đấu</h2>{matches}<h2>Nhận định</h2>{news_html(group(previews)) if previews or not foreign else ""}{foreign_html}</section>
+<section id="lich">{sub_tabs("lich", ["Lịch & Nhận định", "Kết quả Big 6"])}<div class="league" data-s="lich" data-l="0"><h2>Lịch thi đấu</h2>{matches}<h2>Nhận định</h2>{news_html(group(previews)) if previews or not foreign else ""}{foreign_html}</div><div class="league" data-s="lich" data-l="1">{results_html(results)}</div></section>
 <section id="tin"><p><a href="https://baomoi.com/arsenal-t31093014.epi">Xem thêm tin Arsenal trên Báo Mới →</a></p><h2>Chuyển nhượng</h2>{news_html(group([i for i in others if is_tr(i)]))}<h2>Tin tức</h2>{news_html(group([i for i in others if not is_tr(i)]))}</section>
 <section id="c1"><h2>Champions League</h2>{news_html(group(cl))}</section>
 <section id="video">{videos_html(videos)}</section>
@@ -426,7 +492,7 @@ function showLeague(sec,n){{
   subs.forEach(x=>{{if(x.dataset.s===sec)x.className=x.dataset.l===n?"on":""}});
 }}
 subs.forEach(x=>x.onclick=()=>{{stopVideo();showLeague(x.dataset.s,x.dataset.l);scrollTo(0,0)}});
-showLeague("video","0");showLeague("bxh","0");
+showLeague("lich","0");showLeague("video","0");showLeague("bxh","0");
 // Vuốt ngang để chuyển tab. Bỏ qua mép màn hình vì Safari dùng để quay lại.
 let x0=null,y0=0;
 addEventListener("touchstart",e=>{{
@@ -482,7 +548,7 @@ def main():
     if not items and not fixtures:
         raise SystemExit("Không tải được nguồn nào, giữ nguyên trang cũ.")
     pathlib.Path("site").mkdir(exist_ok=True)
-    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, cl_items, foreign, collect_videos(now, errors), collect_tables(errors)), encoding="utf-8")
+    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, cl_items, foreign, collect_videos(now, errors), collect_tables(errors), collect_results(errors)), encoding="utf-8")
 
 if __name__ == "__main__":
     main()
