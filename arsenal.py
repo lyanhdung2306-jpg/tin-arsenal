@@ -102,7 +102,7 @@ def words(title):
     return {w for w in re.findall(r"[^\W\d_]{2,}", title.lower()) if w not in STOP}
 
 def group(items):
-    """Gộp các bài cùng một chuyện; chuyện được nhiều nguồn đưa sẽ đứng trước."""
+    """Gộp các bài cùng một chuyện; bài mới nhất đứng trước."""
     groups = []
     for it in sorted(items, key=lambda x: x["when"], reverse=True):
         w = words(it["title"])
@@ -112,7 +112,7 @@ def group(items):
                 break
         else:
             groups.append(dict(item=it, words=w, sources={it["source"]}))
-    groups.sort(key=lambda g: (len(g["sources"]), g["item"]["when"]), reverse=True)
+    groups.sort(key=lambda g: g["item"]["when"], reverse=True)  # mới nhất đứng trước
     return groups
 
 def teams_of(event):
@@ -469,7 +469,25 @@ def by_team_html(items):
                    f'{news_html(groups)}</details>')
     return "".join(out)
 
-def render(items, fixtures, errors, now, cl_items=(), foreign=(), videos=(), tables=(), results=(), c1=(), team_items=()):
+OTHER_NEWS = {
+    "La Liga": re.compile(r"\b(la liga|real madrid|barcelona|barca|atletico|atlético)\b", re.I),
+    "Bundesliga": re.compile(r"\b(bundesliga|bayern|dortmund|leverkusen|leipzig)\b", re.I),
+    "Ligue 1": re.compile(r"\b(ligue 1|psg|paris saint.germain|marseille|monaco|lyon)\b", re.I),
+}
+
+def in_league(item, pattern):
+    return bool(pattern.search(item["title"] + " " + item["summary"]))
+
+def other_leagues_html(items):
+    out = []
+    for n, (league, pattern) in enumerate(OTHER_NEWS.items()):
+        groups = group([i for i in items if in_league(i, pattern)])
+        opened = " open" if n == 0 else ""
+        out.append(f'<details{opened}><summary>{league} <small>({min(len(groups), 15)})</small></summary>'
+                   f'{news_html(groups)}</details>')
+    return "".join(out)
+
+def render(items, fixtures, errors, now, cl_items=(), foreign=(), videos=(), tables=(), results=(), c1=(), team_items=(), other_items=()):
     recent = [i for i in items if now - i["when"] < timedelta(days=7)]
     is_tr = lambda i: bool(TRANSFER.search(i["title"]))
     matches = "".join(
@@ -478,6 +496,7 @@ def render(items, fixtures, errors, now, cl_items=(), foreign=(), videos=(), tab
     warn = f"<p><small>Không tải được: {html.escape(', '.join(errors))}</small></p>" if errors else ""
     pool = [i for i in (team_items or items)
             if now - i["when"] < timedelta(days=7) and not PREVIEW.search(i["title"])]
+    others_news = [i for i in other_items if now - i["when"] < timedelta(days=7)]
     is_pv = lambda i: bool(PREVIEW.search(i["title"]))
     previews = [i for i in recent if is_pv(i)]
     others = [i for i in recent if not is_pv(i)]
@@ -504,7 +523,7 @@ article>a>img{{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;borde
 <h1>Tin Arsenal</h1><small>Cập nhật {now.astimezone(VN):%d/%m/%Y %H:%M} (giờ Việt Nam)</small>{warn}
 <nav><button data-t="lich">Lịch</button><button data-t="tin">Tin tức</button><button data-t="c1">Cúp C1</button><button data-t="video">Video</button><button data-t="bxh">BXH</button></nav>
 <section id="lich">{sub_tabs("lich", ["Lịch & Nhận định", "Kết quả Big 6"])}<div class="league" data-s="lich" data-l="0"><h2>Lịch thi đấu</h2>{matches}<h2>Nhận định</h2>{news_html(group(previews)) if previews or not foreign else ""}{foreign_html}</div><div class="league" data-s="lich" data-l="1">{results_html(results)}</div></section>
-<section id="tin">{sub_tabs("tin", ["Tin tức", "Chuyển nhượng"])}<div class="league" data-s="tin" data-l="0"><h2>Tin tức Big 6</h2>{by_team_html([i for i in pool if not is_tr(i)])}</div><div class="league" data-s="tin" data-l="1"><h2>Chuyển nhượng Big 6</h2><p><a href="https://baomoi.com/arsenal-t31093014.epi">Xem thêm tin Arsenal trên Báo Mới →</a></p>{by_team_html([i for i in pool if is_tr(i)])}</div></section>
+<section id="tin">{sub_tabs("tin", ["Tin Big 6", "Chuyển nhượng", "Giải khác"])}<div class="league" data-s="tin" data-l="0"><h2>Tin tức Big 6</h2>{by_team_html([i for i in pool if not is_tr(i)])}</div><div class="league" data-s="tin" data-l="1"><h2>Chuyển nhượng Big 6</h2><p><a href="https://baomoi.com/arsenal-t31093014.epi">Xem thêm tin Arsenal trên Báo Mới →</a></p>{by_team_html([i for i in pool if is_tr(i)])}</div><div class="league" data-s="tin" data-l="2"><h2>Tin giải khác</h2>{other_leagues_html(others_news)}</div></section>
 <section id="c1">{sub_tabs("c1", ["Bảng xếp hạng", "Tin tức"])}<div class="league" data-s="c1" data-l="0"><h2>Vòng phân hạng</h2><p><small>Xanh: 1–8 vào thẳng vòng 1/8 · Vàng: 9–24 đá play-off · Đỏ: 25–36 bị loại. <a href="https://www.uefa.com/uefachampionsleague/standings/">Xem trên UEFA.com →</a></small></p>{table_html(c1, True)}</div><div class="league" data-s="c1" data-l="1"><h2>Champions League</h2>{news_html(group(cl))}</div></section>
 <section id="video">{videos_html(videos)}</section>
 <section id="bxh">{tables_html(tables)}</section>
@@ -575,8 +594,9 @@ def main():
     items = [i for i in items if not BETTING.search(text(i))]
     cl_items = [i for i in items if CHAMPIONS.search(text(i))]
     team_items = [i for i in items if teams_in(i)]
+    other_items = [i for i in items if any(in_league(i, x) for x in OTHER_NEWS.values())]
     items = [i for i in items if ARSENAL.search(text(i))]
-    add_missing_images([i for i in {i["link"]: i for i in items + cl_items + team_items}.values()
+    add_missing_images([i for i in {i["link"]: i for i in items + cl_items + team_items + other_items}.values()
                         if now - i["when"] < timedelta(days=7)])
     pv = []
     for name, url in PV_FEEDS.items():
@@ -595,7 +615,7 @@ def main():
     if not items and not fixtures:
         raise SystemExit("Không tải được nguồn nào, giữ nguyên trang cũ.")
     pathlib.Path("site").mkdir(exist_ok=True)
-    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, cl_items, foreign, collect_videos(now, errors), collect_tables(errors), collect_results(errors), collect_c1(errors), team_items), encoding="utf-8")
+    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, cl_items, foreign, collect_videos(now, errors), collect_tables(errors), collect_results(errors), collect_c1(errors), team_items, other_items), encoding="utf-8")
 
 if __name__ == "__main__":
     main()
