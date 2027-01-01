@@ -1,0 +1,27 @@
+name: Cap nhat tin Arsenal
+on:
+  schedule:
+    - cron: "17 * * * *"    # mỗi giờ
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 arsenal.py
+        env:
+          YT_API_KEY: ${{ secrets.YT_API_KEY }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - uses: actions/deploy-pages@v4
+        id: deploy
