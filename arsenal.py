@@ -234,6 +234,13 @@ def table_rows(code):
 def standings(code):
     return [r["team"] for r in table_rows(code)]
 
+def collect_c1(errors):
+    try:
+        return table_rows("uefa.champions")
+    except Exception as ex:
+        errors.append("bảng xếp hạng C1"); print("bxh c1", ex)
+        return []
+
 def collect_tables(errors):
     out = []
     for league, code in TABLE_LEAGUES:
@@ -312,18 +319,26 @@ def sub_tabs(section, names):
     buttons = "".join(f'<button data-s="{section}" data-l="{n}">{html.escape(x)}</button>' for n, x in enumerate(names))
     return f'<div class="sub">{buttons}</div>'
 
+def table_html(rows, zones=False):
+    if not rows:
+        return "<p>Chưa lấy được bảng xếp hạng.</p>"
+    e, body = html.escape, ""
+    for r in rows:
+        css = ["me"] if r["team"] == "Arsenal" else []
+        if zones:  # Vòng phân hạng C1: 1–8 đi thẳng, 9–24 đá play-off, 25–36 bị loại.
+            css.append("z1" if r["rank"] <= 8 else "z2" if r["rank"] <= 24 else "z3")
+        logo = f'<img src="{e(r["logo"])}" alt="" width="20" height="20">' if r["logo"] else ""
+        body += (f'<tr class="{" ".join(css)}"><td>{r["rank"]}</td><td class="team">{logo}{e(r["team"])}</td>'
+                 f'<td>{r["played"]}</td><td>{r["won"]}</td><td>{r["drawn"]}</td><td>{r["lost"]}</td>'
+                 f'<td>{r["diff"]:+d}</td><td><b>{r["points"]}</b></td></tr>')
+    return ('<table><tr><th>#</th><th class="team">Đội</th><th>Tr</th><th>T</th><th>H</th><th>B</th>'
+            f'<th>HS</th><th>Đ</th></tr>{body}</table>')
+
 def tables_html(tables):
-    e, out = html.escape, [sub_tabs("bxh", [t["league"] for t in tables])]
+    out = [sub_tabs("bxh", [t["league"] for t in tables])]
     for n, t in enumerate(tables):
-        body = "".join(
-            f'<tr{" class=me" if r["team"] == "Arsenal" else ""}><td>{r["rank"]}</td><td class="team">'
-            + (f'<img src="{e(r["logo"])}" alt="" width="20" height="20">' if r["logo"] else "")
-            + f'{e(r["team"])}</td><td>{r["played"]}</td><td>{r["won"]}</td><td>{r["drawn"]}</td>'
-              f'<td>{r["lost"]}</td><td>{r["diff"]:+d}</td><td><b>{r["points"]}</b></td></tr>'
-            for r in t["rows"])
-        content = (f'<table><tr><th>#</th><th class="team">Đội</th><th>Tr</th><th>T</th><th>H</th><th>B</th>'
-                   f'<th>HS</th><th>Đ</th></tr>{body}</table>') if body else "<p>Chưa lấy được bảng xếp hạng.</p>"
-        out.append(f'<div class="league" data-s="bxh" data-l="{n}"><h2>{e(t["league"])}</h2>{content}</div>')
+        out.append(f'<div class="league" data-s="bxh" data-l="{n}"><h2>{html.escape(t["league"])}</h2>'
+                   f'{table_html(t["rows"])}</div>')
     return "".join(out)
 
 def seconds(duration):
@@ -426,7 +441,7 @@ def videos_html(videos):
         out.append("</div>")
     return "".join(out)
 
-def render(items, fixtures, errors, now, cl_items=(), foreign=(), videos=(), tables=(), results=()):
+def render(items, fixtures, errors, now, cl_items=(), foreign=(), videos=(), tables=(), results=(), c1=()):
     recent = [i for i in items if now - i["when"] < timedelta(days=7)]
     is_tr = lambda i: bool(TRANSFER.search(i["title"]))
     matches = "".join(
@@ -450,6 +465,7 @@ nav button{{flex:1;padding:8px 2px;border:1px solid #db0007;border-radius:8px;ba
 nav button.on{{background:#db0007;color:#fff}}
 table{{width:100%;border-collapse:collapse;font-size:13px}}th,td{{padding:8px 2px;text-align:center;border-bottom:1px solid #8884}}
 th.team,td.team{{text-align:left}}td.team img{{vertical-align:middle;object-fit:contain;margin-right:4px}}tr.me{{background:#db000722;font-weight:600}}
+tr.z1 td:first-child{{border-left:4px solid #15803d}}tr.z2 td:first-child{{border-left:4px solid #d97706}}tr.z3 td:first-child{{border-left:4px solid #b91c1c}}
 summary{{padding:12px 0;font-weight:600;border-bottom:1px solid #8884}}summary i{{display:inline-block;width:18px;margin-left:3px;border-radius:4px;color:#fff;font:normal 700 11px/18px system-ui;text-align:center}}
 i.T{{background:#15803d}}i.H{{background:#6b7280}}i.B{{background:#b91c1c}}
 .sub{{display:flex;gap:4px;padding:8px 0}}.sub button{{flex:1;padding:8px 2px;border:0;border-bottom:3px solid transparent;background:none;color:inherit;font:600 13px system-ui}}
@@ -459,7 +475,7 @@ article>a>img{{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;borde
 <nav><button data-t="lich">Lịch</button><button data-t="tin">Tin tức</button><button data-t="c1">Cúp C1</button><button data-t="video">Video</button><button data-t="bxh">BXH</button></nav>
 <section id="lich">{sub_tabs("lich", ["Lịch & Nhận định", "Kết quả Big 6"])}<div class="league" data-s="lich" data-l="0"><h2>Lịch thi đấu</h2>{matches}<h2>Nhận định</h2>{news_html(group(previews)) if previews or not foreign else ""}{foreign_html}</div><div class="league" data-s="lich" data-l="1">{results_html(results)}</div></section>
 <section id="tin"><p><a href="https://baomoi.com/arsenal-t31093014.epi">Xem thêm tin Arsenal trên Báo Mới →</a></p><h2>Chuyển nhượng</h2>{news_html(group([i for i in others if is_tr(i)]))}<h2>Tin tức</h2>{news_html(group([i for i in others if not is_tr(i)]))}</section>
-<section id="c1"><h2>Champions League</h2>{news_html(group(cl))}</section>
+<section id="c1">{sub_tabs("c1", ["Bảng xếp hạng", "Tin tức"])}<div class="league" data-s="c1" data-l="0"><h2>Vòng phân hạng</h2><p><small>Xanh: 1–8 vào thẳng vòng 1/8 · Vàng: 9–24 đá play-off · Đỏ: 25–36 bị loại. <a href="https://www.uefa.com/uefachampionsleague/standings/">Xem trên UEFA.com →</a></small></p>{table_html(c1, True)}</div><div class="league" data-s="c1" data-l="1"><h2>Champions League</h2>{news_html(group(cl))}</div></section>
 <section id="video">{videos_html(videos)}</section>
 <section id="bxh">{tables_html(tables)}</section>
 <script>
@@ -492,7 +508,7 @@ function showLeague(sec,n){{
   subs.forEach(x=>{{if(x.dataset.s===sec)x.className=x.dataset.l===n?"on":""}});
 }}
 subs.forEach(x=>x.onclick=()=>{{stopVideo();showLeague(x.dataset.s,x.dataset.l);scrollTo(0,0)}});
-showLeague("lich","0");showLeague("video","0");showLeague("bxh","0");
+showLeague("c1","0");showLeague("lich","0");showLeague("video","0");showLeague("bxh","0");
 // Vuốt ngang để chuyển tab. Bỏ qua mép màn hình vì Safari dùng để quay lại.
 let x0=null,y0=0;
 addEventListener("touchstart",e=>{{
@@ -548,7 +564,7 @@ def main():
     if not items and not fixtures:
         raise SystemExit("Không tải được nguồn nào, giữ nguyên trang cũ.")
     pathlib.Path("site").mkdir(exist_ok=True)
-    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, cl_items, foreign, collect_videos(now, errors), collect_tables(errors), collect_results(errors)), encoding="utf-8")
+    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, cl_items, foreign, collect_videos(now, errors), collect_tables(errors), collect_results(errors), collect_c1(errors)), encoding="utf-8")
 
 if __name__ == "__main__":
     main()
