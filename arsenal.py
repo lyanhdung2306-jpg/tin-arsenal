@@ -214,7 +214,7 @@ def mentions(title, team):
     t = f" {plain(title)} "
     return any(f" {n} " in t for n in names_of(team))
 
-TABLE_LEAGUES = [("Ngoại hạng Anh", "eng.1"), ("La Liga", "esp.1"), ("Bundesliga", "ger.1")]
+TABLE_LEAGUES = [("Ngoại hạng Anh", "eng.1"), ("La Liga", "esp.1"), ("Bundesliga", "ger.1"), ("Ligue 1", "fra.1")]
 
 def table_rows(code):
     """Bảng xếp hạng của một giải, đội đầu bảng đứng trước."""
