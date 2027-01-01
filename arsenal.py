@@ -179,7 +179,6 @@ VIDEO_LEAGUES = [
     ("Ngoại hạng Anh", "eng.1", {"forHandle": "@FPTBongDaOfficial"}, "FPT Bóng Đá"),
     ("La Liga", "esp.1", {"forHandle": "@LaLiga"}, "LALIGA"),
     ("Bundesliga", "ger.1", {"id": "UC6UL29enLNe4mqwTfAyeNuw"}, "Bundesliga"),
-    ("Ligue 1", "fra.1", {"id": "UCQsH5XtIc9hONE1BQjucM0g"}, "Ligue 1"),
 ]
 # Cách gọi khác của đội trong tiêu đề video (đã bỏ dấu, viết thường).
 ALIASES = {
@@ -215,14 +214,52 @@ def mentions(title, team):
     t = f" {plain(title)} "
     return any(f" {n} " in t for n in names_of(team))
 
-def standings(code):
-    """Tên các đội theo thứ hạng, đội đầu bảng đứng trước."""
+TABLE_LEAGUES = [("Ngoại hạng Anh", "eng.1"), ("La Liga", "esp.1"), ("Bundesliga", "ger.1")]
+
+def table_rows(code):
+    """Bảng xếp hạng của một giải, đội đầu bảng đứng trước."""
     data = json.loads(get(f"https://site.api.espn.com/apis/v2/sports/soccer/{code}/standings"))
     rows = []
     for e in data["children"][0]["standings"]["entries"]:
-        rank = next(s["value"] for s in e["stats"] if s["name"] == "rank")
-        rows.append((rank, e["team"]["displayName"]))
-    return [name for _, name in sorted(rows)]
+        stats = {x["name"]: x.get("value") for x in e["stats"] if "name" in x}
+        logos = e["team"].get("logos") or [{}]
+        rows.append(dict(
+            rank=int(stats["rank"]), team=e["team"]["displayName"], logo=logos[0].get("href", ""),
+            **{k: int(stats.get(n) or 0) for k, n in (
+                ("played", "gamesPlayed"), ("won", "wins"), ("drawn", "ties"), ("lost", "losses"),
+                ("diff", "pointDifferential"), ("points", "points"))}))
+    return sorted(rows, key=lambda r: r["rank"])
+
+def standings(code):
+    return [r["team"] for r in table_rows(code)]
+
+def collect_tables(errors):
+    out = []
+    for league, code in TABLE_LEAGUES:
+        try:
+            rows = table_rows(code)
+        except Exception as ex:
+            rows = []; errors.append("bảng xếp hạng " + league); print("bxh", league, ex)
+        out.append(dict(league=league, rows=rows))
+    return out
+
+def sub_tabs(section, names):
+    buttons = "".join(f'<button data-s="{section}" data-l="{n}">{html.escape(x)}</button>' for n, x in enumerate(names))
+    return f'<div class="sub">{buttons}</div>'
+
+def tables_html(tables):
+    e, out = html.escape, [sub_tabs("bxh", [t["league"] for t in tables])]
+    for n, t in enumerate(tables):
+        body = "".join(
+            f'<tr{" class=me" if r["team"] == "Arsenal" else ""}><td>{r["rank"]}</td><td class="team">'
+            + (f'<img src="{e(r["logo"])}" alt="" width="20" height="20">' if r["logo"] else "")
+            + f'{e(r["team"])}</td><td>{r["played"]}</td><td>{r["won"]}</td><td>{r["drawn"]}</td>'
+              f'<td>{r["lost"]}</td><td>{r["diff"]:+d}</td><td><b>{r["points"]}</b></td></tr>'
+            for r in t["rows"])
+        content = (f'<table><tr><th>#</th><th class="team">Đội</th><th>Tr</th><th>T</th><th>H</th><th>B</th>'
+                   f'<th>HS</th><th>Đ</th></tr>{body}</table>') if body else "<p>Chưa lấy được bảng xếp hạng.</p>"
+        out.append(f'<div class="league" data-s="bxh" data-l="{n}"><h2>{e(t["league"])}</h2>{content}</div>')
+    return "".join(out)
 
 def seconds(duration):
     m = re.fullmatch(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?", duration or "")
@@ -302,10 +339,9 @@ def videos_html(videos):
     if not videos:
         return "<p>Chưa cài khóa YouTube (YT_API_KEY) nên chưa có video.</p>"
     e = html.escape
-    buttons = "".join(f'<button data-l="{n}">{e(v["league"])}</button>' for n, v in enumerate(videos))
-    out = [f'<div class="sub">{buttons}</div>']
+    out = [sub_tabs("video", [v["league"] for v in videos])]
     for n, v in enumerate(videos):
-        out.append(f'<div class="league" data-l="{n}">')
+        out.append(f'<div class="league" data-s="video" data-l="{n}">')
         out.append(f'<h2>{e(v["league"])}</h2><p><small>Top 5: {e(", ".join(v["top"]) or "chưa lấy được")}'
                    f' · Nguồn: {e(v["source"])}</small></p>')
         for i in v["items"]:
@@ -323,7 +359,7 @@ def videos_html(videos):
         out.append("</div>")
     return "".join(out)
 
-def render(items, fixtures, errors, now, cl_items=(), foreign=(), videos=()):
+def render(items, fixtures, errors, now, cl_items=(), foreign=(), videos=(), tables=()):
     recent = [i for i in items if now - i["when"] < timedelta(days=7)]
     is_tr = lambda i: bool(TRANSFER.search(i["title"]))
     matches = "".join(
@@ -343,17 +379,20 @@ h1,h2{{color:#db0007}}article{{border-bottom:1px solid #8884;padding:10px 0}}a{{
 p{{margin:4px 0}}body{{min-height:100vh;touch-action:pan-y pinch-zoom}}.player,.play{{display:block;width:100%;aspect-ratio:16/9;position:relative}}.play{{padding:0;border:0;background:#000;border-radius:8px;overflow:hidden}}
 .play img{{width:100%;height:100%;object-fit:cover;display:block}}.play span{{position:absolute;inset:0;margin:auto;width:56px;height:40px;line-height:40px;background:#db0007;color:#fff;border-radius:10px}}
 .player iframe{{width:100%;height:100%;border:0;border-radius:8px}}nav{{position:sticky;top:0;z-index:10;display:flex;gap:6px;padding:8px 0;background:Canvas}}
-nav button{{flex:1;padding:8px 4px;border:1px solid #db0007;border-radius:8px;background:none;color:inherit;font:600 13px system-ui}}
+nav button{{flex:1;padding:8px 2px;border:1px solid #db0007;border-radius:8px;background:none;color:inherit;font:600 13px system-ui}}
 nav button.on{{background:#db0007;color:#fff}}
+table{{width:100%;border-collapse:collapse;font-size:13px}}th,td{{padding:8px 2px;text-align:center;border-bottom:1px solid #8884}}
+th.team,td.team{{text-align:left}}td.team img{{vertical-align:middle;object-fit:contain;margin-right:4px}}tr.me{{background:#db000722;font-weight:600}}
 .sub{{display:flex;gap:4px;padding:8px 0}}.sub button{{flex:1;padding:8px 2px;border:0;border-bottom:3px solid transparent;background:none;color:inherit;font:600 13px system-ui}}
 .sub button.on{{border-color:#db0007;color:#db0007}}h3{{font-size:18px;line-height:1.35;margin:8px 0 4px}}
 article>a>img{{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px}}small{{opacity:.7}}:root{{color-scheme:light dark}}</style>
 <h1>Tin Arsenal</h1><small>Cập nhật {now.astimezone(VN):%d/%m/%Y %H:%M} (giờ Việt Nam)</small>{warn}
-<nav><button data-t="lich">Lịch &amp; Nhận định</button><button data-t="tin">Tin &amp; Chuyển nhượng</button><button data-t="c1">Champions League</button><button data-t="video">Video</button></nav>
+<nav><button data-t="lich">Lịch</button><button data-t="tin">Tin tức</button><button data-t="c1">Cúp C1</button><button data-t="video">Video</button><button data-t="bxh">BXH</button></nav>
 <section id="lich"><h2>Lịch thi đấu</h2>{matches}<h2>Nhận định</h2>{news_html(group(previews)) if previews or not foreign else ""}{foreign_html}</section>
 <section id="tin"><p><a href="https://baomoi.com/arsenal-t31093014.epi">Xem thêm tin Arsenal trên Báo Mới →</a></p><h2>Chuyển nhượng</h2>{news_html(group([i for i in others if is_tr(i)]))}<h2>Tin tức</h2>{news_html(group([i for i in others if not is_tr(i)]))}</section>
 <section id="c1"><h2>Champions League</h2>{news_html(group(cl))}</section>
 <section id="video">{videos_html(videos)}</section>
+<section id="bxh">{tables_html(tables)}</section>
 <script>
 const tabs=document.querySelectorAll("nav button");
 function show(id){{
@@ -376,14 +415,15 @@ document.addEventListener("click",e=>{{
   playing={{box,html:box.innerHTML}};
   box.innerHTML=`<iframe src="https://www.youtube-nocookie.com/embed/${{box.dataset.id}}?autoplay=1&playsinline=1" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
 }});
-// Tab con của từng giải trong mục Video.
+// Tab con của từng giải trong mục Video và BXH.
 const subs=[...document.querySelectorAll(".sub button")];
-function showLeague(n){{
-  document.querySelectorAll(".league").forEach(x=>x.hidden=x.dataset.l!==n);
-  subs.forEach(x=>x.className=x.dataset.l===n?"on":"");
+const leagues=[...document.querySelectorAll(".league")];
+function showLeague(sec,n){{
+  leagues.forEach(x=>{{if(x.dataset.s===sec)x.hidden=x.dataset.l!==n}});
+  subs.forEach(x=>{{if(x.dataset.s===sec)x.className=x.dataset.l===n?"on":""}});
 }}
-subs.forEach(x=>x.onclick=()=>{{stopVideo();showLeague(x.dataset.l);scrollTo(0,0)}});
-showLeague("0");
+subs.forEach(x=>x.onclick=()=>{{stopVideo();showLeague(x.dataset.s,x.dataset.l);scrollTo(0,0)}});
+showLeague("video","0");showLeague("bxh","0");
 // Vuốt ngang để chuyển tab. Bỏ qua mép màn hình vì Safari dùng để quay lại.
 let x0=null,y0=0;
 addEventListener("touchstart",e=>{{
@@ -397,9 +437,10 @@ addEventListener("touchend",e=>{{
   x0=null;
   if(Math.abs(dx)<60||Math.abs(dx)<Math.abs(dy)*1.5)return;
   const step=dx<0?1:-1,list=[...tabs],i=list.findIndex(b=>b.className==="on");
-  // Trong mục Video, vuốt qua các giải trước rồi mới sang tab chính khác.
-  if(list[i].dataset.t==="video"){{
-    const sub=subs[subs.findIndex(b=>b.className==="on")+step];
+  // Trong mục có tab con, vuốt qua các giải trước rồi mới sang tab chính khác.
+  const mine=subs.filter(b=>b.dataset.s===list[i].dataset.t);
+  if(mine.length){{
+    const sub=mine[mine.findIndex(b=>b.className==="on")+step];
     if(sub){{sub.click();return}}
   }}
   const next=list[i+step];
@@ -438,7 +479,7 @@ def main():
     if not items and not fixtures:
         raise SystemExit("Không tải được nguồn nào, giữ nguyên trang cũ.")
     pathlib.Path("site").mkdir(exist_ok=True)
-    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, cl_items, foreign, collect_videos(now, errors)), encoding="utf-8")
+    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, cl_items, foreign, collect_videos(now, errors), collect_tables(errors)), encoding="utf-8")
 
 if __name__ == "__main__":
     main()
