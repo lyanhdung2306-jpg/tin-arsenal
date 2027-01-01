@@ -441,13 +441,43 @@ def videos_html(videos):
         out.append("</div>")
     return "".join(out)
 
-def render(items, fixtures, errors, now, cl_items=(), foreign=(), videos=(), tables=(), results=(), c1=()):
+# ---------- Tin và chuyển nhượng theo từng đội Big 6 ----------
+TEAM_NEWS = {
+    "Arsenal": ARSENAL,
+    "Chelsea": re.compile(r"\bchelsea\b", re.I),
+    "Liverpool": re.compile(r"\bliverpool\b", re.I),
+    "Manchester City": re.compile(r"\b(man city|manchester city|man xanh)\b", re.I),
+    # "MU" chỉ nhận chữ hoa để không lẫn với từ khác.
+    "Manchester United": re.compile(r"\b((?i:man utd|man united|manchester united|quỷ đỏ thành manchester)|MU|M\.U)\b"),
+    "Tottenham Hotspur": re.compile(r"\b(tottenham|spurs)\b", re.I),
+}
+
+def teams_in(item):
+    """Đội được nhắc ở tiêu đề; nếu tiêu đề không có thì mới xét đoạn trích."""
+    for text in (item["title"], item["summary"]):
+        found = [team for team, pattern in TEAM_NEWS.items() if pattern.search(text)]
+        if found:
+            return found
+    return []
+
+def by_team_html(items):
+    out = []
+    for team in TEAM_NEWS:
+        groups = group([i for i in items if team in teams_in(i)])
+        opened = " open" if team == "Arsenal" else ""
+        out.append(f'<details{opened}><summary>{html.escape(team)} <small>({min(len(groups), 15)})</small></summary>'
+                   f'{news_html(groups)}</details>')
+    return "".join(out)
+
+def render(items, fixtures, errors, now, cl_items=(), foreign=(), videos=(), tables=(), results=(), c1=(), team_items=()):
     recent = [i for i in items if now - i["when"] < timedelta(days=7)]
     is_tr = lambda i: bool(TRANSFER.search(i["title"]))
     matches = "".join(
         f"<article><b>{w.astimezone(VN):%d/%m · %H:%M}</b> <br>{match_html(n)}<br><small>{c}</small></article>"
         for w, n, c in sorted(fixtures)[:8]) or "<p>Chưa lấy được lịch.</p>"
     warn = f"<p><small>Không tải được: {html.escape(', '.join(errors))}</small></p>" if errors else ""
+    pool = [i for i in (team_items or items)
+            if now - i["when"] < timedelta(days=7) and not PREVIEW.search(i["title"])]
     is_pv = lambda i: bool(PREVIEW.search(i["title"]))
     previews = [i for i in recent if is_pv(i)]
     others = [i for i in recent if not is_pv(i)]
@@ -474,7 +504,7 @@ article>a>img{{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;borde
 <h1>Tin Arsenal</h1><small>Cập nhật {now.astimezone(VN):%d/%m/%Y %H:%M} (giờ Việt Nam)</small>{warn}
 <nav><button data-t="lich">Lịch</button><button data-t="tin">Tin tức</button><button data-t="c1">Cúp C1</button><button data-t="video">Video</button><button data-t="bxh">BXH</button></nav>
 <section id="lich">{sub_tabs("lich", ["Lịch & Nhận định", "Kết quả Big 6"])}<div class="league" data-s="lich" data-l="0"><h2>Lịch thi đấu</h2>{matches}<h2>Nhận định</h2>{news_html(group(previews)) if previews or not foreign else ""}{foreign_html}</div><div class="league" data-s="lich" data-l="1">{results_html(results)}</div></section>
-<section id="tin"><p><a href="https://baomoi.com/arsenal-t31093014.epi">Xem thêm tin Arsenal trên Báo Mới →</a></p><h2>Chuyển nhượng</h2>{news_html(group([i for i in others if is_tr(i)]))}<h2>Tin tức</h2>{news_html(group([i for i in others if not is_tr(i)]))}</section>
+<section id="tin">{sub_tabs("tin", ["Tin tức", "Chuyển nhượng"])}<div class="league" data-s="tin" data-l="0"><h2>Tin tức Big 6</h2>{by_team_html([i for i in pool if not is_tr(i)])}</div><div class="league" data-s="tin" data-l="1"><h2>Chuyển nhượng Big 6</h2><p><a href="https://baomoi.com/arsenal-t31093014.epi">Xem thêm tin Arsenal trên Báo Mới →</a></p>{by_team_html([i for i in pool if is_tr(i)])}</div></section>
 <section id="c1">{sub_tabs("c1", ["Bảng xếp hạng", "Tin tức"])}<div class="league" data-s="c1" data-l="0"><h2>Vòng phân hạng</h2><p><small>Xanh: 1–8 vào thẳng vòng 1/8 · Vàng: 9–24 đá play-off · Đỏ: 25–36 bị loại. <a href="https://www.uefa.com/uefachampionsleague/standings/">Xem trên UEFA.com →</a></small></p>{table_html(c1, True)}</div><div class="league" data-s="c1" data-l="1"><h2>Champions League</h2>{news_html(group(cl))}</div></section>
 <section id="video">{videos_html(videos)}</section>
 <section id="bxh">{tables_html(tables)}</section>
@@ -508,7 +538,7 @@ function showLeague(sec,n){{
   subs.forEach(x=>{{if(x.dataset.s===sec)x.className=x.dataset.l===n?"on":""}});
 }}
 subs.forEach(x=>x.onclick=()=>{{stopVideo();showLeague(x.dataset.s,x.dataset.l);scrollTo(0,0)}});
-showLeague("c1","0");showLeague("lich","0");showLeague("video","0");showLeague("bxh","0");
+showLeague("tin","0");showLeague("c1","0");showLeague("lich","0");showLeague("video","0");showLeague("bxh","0");
 // Vuốt ngang để chuyển tab. Bỏ qua mép màn hình vì Safari dùng để quay lại.
 let x0=null,y0=0;
 addEventListener("touchstart",e=>{{
@@ -544,8 +574,9 @@ def main():
     text = lambda i: i["title"] + " " + i["summary"]
     items = [i for i in items if not BETTING.search(text(i))]
     cl_items = [i for i in items if CHAMPIONS.search(text(i))]
+    team_items = [i for i in items if teams_in(i)]
     items = [i for i in items if ARSENAL.search(text(i))]
-    add_missing_images([i for i in {i["link"]: i for i in items + cl_items}.values()
+    add_missing_images([i for i in {i["link"]: i for i in items + cl_items + team_items}.values()
                         if now - i["when"] < timedelta(days=7)])
     pv = []
     for name, url in PV_FEEDS.items():
@@ -564,7 +595,7 @@ def main():
     if not items and not fixtures:
         raise SystemExit("Không tải được nguồn nào, giữ nguyên trang cũ.")
     pathlib.Path("site").mkdir(exist_ok=True)
-    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, cl_items, foreign, collect_videos(now, errors), collect_tables(errors), collect_results(errors), collect_c1(errors)), encoding="utf-8")
+    pathlib.Path("site/index.html").write_text(render(items, fixtures, errors, now, cl_items, foreign, collect_videos(now, errors), collect_tables(errors), collect_results(errors), collect_c1(errors), team_items), encoding="utf-8")
 
 if __name__ == "__main__":
     main()
