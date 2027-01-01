@@ -238,25 +238,26 @@ def playable_in_vietnam(video):
         return False
     return video["status"].get("embeddable", False)
 
-def wanted(video, table, mixed):
+def verdict(video, table, mixed):
+    """Trả về "ok" hoặc lý do video bị loại."""
     title = video["snippet"]["title"]
     if not HIGHLIGHT.search(title) or NOT_WANTED.search(plain(title)) or "#shorts" in title.lower():
-        return False
+        return "other"
     if not 60 <= seconds(video["contentDetails"].get("duration")) <= 25 * 60:
-        return False
+        return "other"
     if not any(mentions(title, t) for t in table[:5]):
-        return False
+        return "team"
     # Kênh đăng nhiều giải: đòi đủ 2 đội cùng giải để không lẫn cúp châu Âu.
     if mixed and (OTHER_CUPS.search(title) or sum(mentions(title, t) for t in table) < 2):
-        return False
-    return playable_in_vietnam(video)
+        return "team"
+    return "ok" if playable_in_vietnam(video) else "blocked"
 
-def league_videos(key, table, channel, mixed, now):
+def league_videos(key, table, channel, mixed, now, stats):
     info = youtube("channels", key, part="contentDetails", **channel)
     playlist = info["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
     season = datetime(now.year if now.month >= 8 else now.year - 1, 8, 1, tzinfo=timezone.utc)
     found, page = [], ""
-    for _ in range(10):  # tối đa 500 video mới nhất của kênh
+    for _ in range(20):  # tối đa 1000 video mới nhất của kênh
         batch = youtube("playlistItems", key, part="contentDetails", playlistId=playlist,
                         maxResults=50, **({"pageToken": page} if page else {}))
         ids = ",".join(i["contentDetails"]["videoId"] for i in batch.get("items", []))
@@ -265,8 +266,17 @@ def league_videos(key, table, channel, mixed, now):
         videos = youtube("videos", key, part="snippet,contentDetails,status", id=ids)["items"]
         dated = [(datetime.fromisoformat(v["snippet"]["publishedAt"].replace("Z", "+00:00")), v)
                  for v in videos]
-        found += [dict(id=v["id"], title=v["snippet"]["title"], when=w)
-                  for w, v in dated if w >= season and wanted(v, table, mixed)]
+        for w, v in dated:
+            if w < season:
+                continue
+            result = verdict(v, table, mixed)
+            stats["scanned"] = stats.get("scanned", 0) + 1
+            stats[result] = stats.get(result, 0) + 1
+            if result == "ok":
+                found.append(dict(id=v["id"], title=v["snippet"]["title"], when=w))
+            elif result != "other":
+                print(result, v["snippet"]["title"])
+            stats["oldest"] = min(w, stats.get("oldest", w))
         page = batch.get("nextPageToken", "")
         if len(found) >= 8 or not page or any(w < season for w, _ in dated):
             break
@@ -278,11 +288,11 @@ def collect_videos(now, errors):
         return []
     out = []
     for league, code, channel, source in VIDEO_LEAGUES:
-        entry = dict(league=league, source=source, top=[], items=[])
+        entry = dict(league=league, source=source, top=[], items=[], stats={})
         try:
             table = standings(code)
             entry["top"] = table[:5]
-            entry["items"] = league_videos(key, table, channel, code == "eng.1", now)
+            entry["items"] = league_videos(key, table, channel, code == "eng.1", now, entry["stats"])
         except Exception as ex:
             errors.append("video " + league); print("video", league, ex)
         out.append(entry)
@@ -305,6 +315,11 @@ def videos_html(videos):
                 f'</button></div><h3>{e(i["title"])}</h3><small>{i["when"].astimezone(VN):%d/%m %H:%M}</small></article>')
         if len(v["items"]) < 6:
             out.append(f'<p><small>Hiện chỉ tìm được {len(v["items"])} video phát được tại Việt Nam.</small></p>')
+            st = v.get("stats") or {}
+            if st.get("scanned"):
+                out.append(f'<p><small>Đã quét {st["scanned"]} video từ {st["oldest"].astimezone(VN):%d/%m}: '
+                           f'{st.get("other", 0)} không phải highlight, {st.get("team", 0)} highlight không khớp đội top 5, '
+                           f'{st.get("blocked", 0)} bị chặn tại Việt Nam hoặc cấm nhúng.</small></p>')
         out.append("</div>")
     return "".join(out)
 
